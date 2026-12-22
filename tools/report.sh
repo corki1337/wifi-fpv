@@ -12,6 +12,6 @@ clean() { sed -E -e 's/([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}/(address)/g' -e "s#$HO
 	echo "Processor:  $(sed -n 's/^model name.*: //p' /proc/cpuinfo | head -1)"
 	for d in /sys/bus/pci/devices/*; do [[ $(cat "$d/class") == 0x028* ]] && echo "Card:       $(cut -c3- "$d/vendor"):$(cut -c3- "$d/device")"; done
 	echo "SecureBoot: $(mokutil --sb-state 2>&1 | head -1)"
-	echo; echo "Driver messages:"; journalctl -k -b --no-hostname -o short-monotonic 2>/dev/null | grep -E 'sdr:|mt7921' | tail -25
+	echo; echo "Driver messages:"; journalctl -k -b --no-hostname -o short-monotonic 2>/dev/null | grep -E 'sdr:|wfpv|mt792[15]' | tail -25
 	for f in toolchain source driver; do [ -s ".build/$f.log" ] && [ ! -e .build/built ] && { echo; echo "End of $f.log:"; tail -15 ".build/$f.log"; }; done
 } | clean

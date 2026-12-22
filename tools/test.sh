@@ -4,6 +4,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."; d=$(mktemp -d); trap 'rm -rf "$d"' EXIT; bad=0
 ./wifi-fpv --selftest || bad=1
+python3 -B mt7925/pump.py --check && gcc -O2 -Wall -Wextra -o "$d/unpack" mt7925/test.c && "$d/unpack" || { echo "FAIL MT7925 frames"; bad=1; }
 one() { # name, snr, port, largest mean error (0-255) allowed, field rate, generator options
 	python3 tools/testsignal.py "$d/$1.bin" --snr="$2" "${@:6}" || return 1
 	mkdir "$d/$1"; timeout 20 ./wifi-fpv --file "$d/$1.bin" --ant 1 --port "$3" --dump "$d/$1" > /dev/null

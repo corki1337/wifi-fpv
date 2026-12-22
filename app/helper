@@ -10,7 +10,9 @@ here=/usr/local/lib/wifi-fpv
 mods=$here/modules/$(uname -r)
 [ "$(id -u)" = 0 ] || { echo "ERROR Administrator rights are needed."; exit 1; }
 exec 9>/run/wifi-fpv.lock; flock -n 9 || { echo "ERROR The receiver is already running."; exit 1; }
-[ -e "$mods/mt7921e.ko" ] || { echo "ERROR The driver isn’t built for this kernel ($(uname -r)). Run install.sh again."; exit 1; }
+drv=mt7921e
+[ -e "$mods/mt7921e.ko" ] || { [ -e "$mods/mt7925e.ko" ] && drv=mt7925e; }	# experimental, see mt7925/
+[ -e "$mods/$drv.ko" ] || { echo "ERROR The driver isn’t built for this kernel ($(uname -r)). Run install.sh again."; exit 1; }
 
 rule=
 lan_off() { [ -n "$rule" ] && ufw delete allow from "$rule" to any port 8090 proto tcp >/dev/null 2>&1; rule=; }
@@ -23,7 +25,7 @@ lan_on() {
 	ufw allow from "$net" to any port 8090 proto tcp 2>&1 | grep -q '^Rule added' && rule=$net	# never touch a rule that was there before
 }
 idle() {	# wait until the app lets go of the card
-	for _ in $(seq 40); do [ "$(cat /sys/module/mt7921e/refcnt 2>/dev/null || echo 0)" = 0 ] && return 0; sleep .25; done
+	for _ in $(seq 40); do [ "$(cat /sys/module/$drv/refcnt 2>/dev/null || echo 0)" = 0 ] && return 0; sleep .25; done
 	return 1
 }
 # Bluetooth sits on the same chip, so it goes off too. It comes back only some 20 s after Wi-Fi, and then the system
@@ -63,17 +65,18 @@ down() {
 	trap '' INT TERM HUP PIPE
 	lan_off
 	idle || { echo "ERROR The card is still in use."; return 1; }
-	bash "$here/tools/sdr-down.sh" >&2 9>&- || { modprobe mt7921e; modprobe btusb; rfkill unblock bluetooth; } 9>&-
+	if [ $drv = mt7925e ]; then bash "$here/tools/mt7925-mode" down >&2 9>&-
+	else bash "$here/tools/sdr-down.sh" >&2 9>&-; fi || { modprobe $drv; modprobe btusb; rfkill unblock bluetooth; } 9>&-
 	[ "${1:-}" = again ] || bt_back
 }
-if grep -qs Y /sys/module/mt7921_common/parameters/sdr; then	# left over from a crash, or running from a terminal
-	[ "$(cat /sys/module/mt7921e/refcnt 2>/dev/null || echo 0)" = 0 ] || { echo "ERROR The receiver is already running in a terminal. Close it first."; exit 1; }
+if grep -qs Y /sys/module/mt7921_common/parameters/sdr /sys/module/mt7925e/parameters/sdr; then	# left over from a crash, or running from a terminal
+	[ "$(cat /sys/module/$drv/refcnt 2>/dev/null || echo 0)" = 0 ] || { echo "ERROR The receiver is already running in a terminal. Close it first."; exit 1; }
 	down again
 fi
 trap 'down; exit' EXIT
 trap 'exit' INT TERM HUP PIPE
 bt_save
-bash "$here/tools/sdr-up.sh" "$mods" >&2 9>&-
+if [ $drv = mt7925e ]; then bash "$here/tools/mt7925-mode" up "$mods" >&2 9>&-; else bash "$here/tools/sdr-up.sh" "$mods" >&2 9>&-; fi
 rm -f /run/mt7922-bt-on	# that is bt_back's job; sdr-down.sh would keep Stop waiting for it
 [ -e /dev/mt7921_sdr ] || { echo "ERROR The card didn’t switch to receive mode. Restart the computer and try again."; exit 1; }
 # The picture must keep up when the computer is busy: raise the app that started us (and only that)

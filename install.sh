@@ -4,24 +4,38 @@
 #   ./install.sh                 run it again after a kernel update
 #   ./install.sh --build-only    build, install nothing
 #   ./install.sh --uninstall
+#   ./install.sh --experimental  for the MT7925, which nobody has tried yet (also with --build-only)
 # Run it as yourself: it asks for your password only for the steps that need it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); work=$here/.build; cd "$here"
 say() { printf '\n%s\n' "$*"; }
 die() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
+only= exp=
+for a in "$@"; do case $a in --build-only) only=1 ;; --experimental) exp=1 ;; --uninstall) ;; *) die "unknown option $a" ;; esac; done
 [ "${1:-}" = --uninstall ] && exec sudo "$here/app/install.sh" --uninstall
-[ "$(id -u)" != 0 ] || [ "${1:-}" = --build-only ] || die "run this as yourself, without sudo."
+[ "$(id -u)" != 0 ] || [ -n "$only" ] || die "run this as yourself, without sudo."
 root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
 
 # 1. Is this a computer it can work on?
-card=
+card= new=
 for d in /sys/bus/pci/devices/*; do
 	case "$(cat "$d/vendor") $(cat "$d/device")" in
 	"0x14c3 0x7922" | "0x14c3 0x0616" | "0x0b48 0x7922") card="MT7922" ;;
 	"0x14c3 0x7961" | "0x14c3 0x0608") card="MT7921 (untested: please report how it goes)" ;;
+	"0x14c3 0x7925" | "0x14c3 0x0717") new=1 ;;
 	esac
 done
-[ -n "$card" ] || [ "${1:-}" = --build-only ] || die "no MediaTek MT7922 or MT7921 Wi-Fi card in a PCIe or M.2 slot. USB adapters don't work with this app."
+if [ -n "$exp" ]; then
+	[ -z "$card" ] || [ -n "$only" ] || die "this computer has an $card. That one doesn't need --experimental."
+	[ -n "$new" ] || [ -n "$only" ] || die "--experimental is for the MediaTek MT7925 (AMD RZ717), and there is none here."
+	[ -z "$new" ] || card="MT7925 (experimental)"
+	say "EXPERIMENTAL: the driver for the MT7925 has never run on a card. It may show nothing, or freeze the computer until you
+restart it. Save your work before you press Start. Nothing is written to the card itself."
+	if [ -z "$only" ]; then read -r -p "Go on? [y/N] " a; [[ $a == [yY]* ]] || exit 1; fi
+elif [ -z "$card" ] && [ -n "$new" ] && [ -z "$only" ]; then
+	die "this computer has a MediaTek MT7925. Support for it is experimental and has never run on a card. To try it: ./install.sh --experimental"
+fi
+[ -n "$card" ] || [ -n "$only" ] || die "no MediaTek MT7922 or MT7921 Wi-Fi card in a PCIe or M.2 slot. USB adapters don't work with this app."
 [ "$(uname -m)" = x86_64 ] || die "only 64-bit PCs (x86_64) are supported."
 kver=${WIFI_FPV_KVER:-$(uname -r)}	# WIFI_FPV_KVER: for test builds, see tools/test-build.sh
 . /etc/os-release
@@ -65,6 +79,7 @@ arch)
 	have() { pacman -Qq "$1" > /dev/null 2>&1; }
 	get() { root pacman -S --needed --noconfirm "$@"; }; update="sudo pacman -Syu" ;;
 esac
+[ -z "$exp" ] || pkgs+=(iw)
 need=()
 for p in "${pkgs[@]}"; do have "$p" || need+=("$p"); done
 command -v ffmpeg > /dev/null || [ -n "$(ls ~/.local/bin/ffmpeg ~/bin/ffmpeg ~/tools/bin/ffmpeg 2>/dev/null)" ] || need+=($media)
@@ -76,14 +91,18 @@ fi
 
 # 3. Driver: mt-wifi-sdr at a known commit, on top of this kernel's own mt76 source
 rev=0228e70 mt76=drivers/net/wireless/mediatek/mt76; mkdir -p "$work"
-built() { [ "$(cat "$work/built" 2>/dev/null)" = "$rev $kver $(cat patches/*.patch | sha256sum)" ] && [ -s "$sdr/build/mt76/mt7921/mt7921e.ko" ]; }
+stamp="$rev $kver $(cat patches/*.patch | sha256sum)"
+[ -z "$exp" ] || stamp="mt7925 $kver $(cat mt7925/*.[chs]* mt7925/*.py | sha256sum)"
+if [ -n "$exp" ]; then built() { [ "$(cat "$work/built-mt7925" 2>/dev/null)" = "$stamp" ] && [ -s "$work/mt7925/mt7925e.ko" ]; }; else built() { [ "$(cat "$work/built" 2>/dev/null)" = "$stamp" ] && [ -s "$sdr/build/mt76/mt7921/mt7921e.ko" ]; }; fi
 if built; then
 	say "Driver: already built for this kernel."
 else
 	say "Driver: downloading and building. The first time takes a few minutes."
-	[ -d "$sdr/.git" ] || git clone --quiet https://github.com/snokvist/mt-wifi-sdr "$sdr"
-	git -C "$sdr" -c advice.detachedHead=false checkout --quiet "$rev"
-	[ -x "$sdr/.toolchain/nds32/bin/nds32le-elf-as" ] || { bash "$sdr/tools/nds32-binutils.sh" > "$work/toolchain.log" 2>&1 || die "building the assembler failed, see $work/toolchain.log"; rm -rf "$sdr"/.toolchain/binutils-*; }
+	if [ -z "$exp" ]; then
+		[ -d "$sdr/.git" ] || git clone --quiet https://github.com/snokvist/mt-wifi-sdr "$sdr"
+		git -C "$sdr" -c advice.detachedHead=false checkout --quiet "$rev"
+		[ -x "$sdr/.toolchain/nds32/bin/nds32le-elf-as" ] || { bash "$sdr/tools/nds32-binutils.sh" > "$work/toolchain.log" 2>&1 || die "building the assembler failed, see $work/toolchain.log"; rm -rf "$sdr"/.toolchain/binutils-*; }
+	fi
 	rm -rf "$work/linux"; : > "$work/source.log"
 	src() { git clone --quiet --depth 1 --filter=blob:none --sparse --branch "$2" -c advice.detachedHead=false "$1" "$work/linux" 2>> "$work/source.log"; }
 	if [ $family = ubuntu ]; then
@@ -94,15 +113,19 @@ else
 		src https://github.com/gregkh/linux "$tag" || src https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git "$tag"
 	fi || die "could not get the source of kernel $ver (tag $tag), see $work/source.log"
 	git -C "$work/linux" sparse-checkout set "$mt76" 2>> "$work/source.log"
-	NDS32_CROSS=$sdr/.toolchain/nds32/bin/nds32le-elf- MT76_PATCH=$patch KMAKE_ARGS="CONFIG_DEBUG_INFO_BTF_MODULES=" \
-		bash "$sdr/tools/build.sh" "$work/linux/$mt76" "/lib/modules/$kver/build" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
+	if [ -n "$exp" ]; then
+		mt7925/build.sh "$work/linux/$mt76" "/lib/modules/$kver/build" "$work/mt7925" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
+	else
+		NDS32_CROSS=$sdr/.toolchain/nds32/bin/nds32le-elf- MT76_PATCH=$patch KMAKE_ARGS="CONFIG_DEBUG_INFO_BTF_MODULES=" \
+			bash "$sdr/tools/build.sh" "$work/linux/$mt76" "/lib/modules/$kver/build" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
+	fi
 	! grep -q "undefined!" "$work/driver.log" || die "the driver doesn't fit this kernel, see $work/driver.log"
-	rm -rf "$work/linux"; echo "$rev $kver $(cat patches/*.patch | sha256sum)" > "$work/built"
+	rm -rf "$work/linux"; echo "$stamp" > "$work/built${exp:+-mt7925}"
 fi
 
 # 4. App
 say "App: building."
 ./build.sh
-[ "${1:-}" = --build-only ] && { say "Built. Nothing was installed."; exit 0; }
+[ -n "$only" ] && { say "Built. Nothing was installed."; exit 0; }
 say "Installing. This needs your password."
-sudo "$here/app/install.sh"
+sudo "$here/app/install.sh" ${exp:+--mt7925}

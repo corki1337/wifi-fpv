@@ -10,12 +10,14 @@ desk=/usr/local/share/applications/wifi-fpv.desktop; icon=/usr/local/share/icons
 if [ "${1:-}" = --uninstall ]; then rm -rf "$dst"; rm -f "$pol" "$desk" "$icon"; echo "Removed."; exit 0; fi
 if [ -e /dev/mt7921_sdr ]; then echo "Close the running receiver first."; exit 1; fi
 
-kver=$(uname -r); key=/var/lib/shim-signed/mok; built=$sdr/build/mt76/mt7921
-for m in mt7921-common mt7921e; do
+kver=$(uname -r); key=/var/lib/shim-signed/mok; built=$sdr/build/mt76/mt7921 mods=(mt7921-common mt7921e)
+if [ "${1:-}" = --mt7925 ]; then built=$app/../.build/mt7925 mods=(mt7925e); fi
+for m in "${mods[@]}"; do
 	[ "$(modinfo -F vermagic "$built/$m.ko" 2>/dev/null | cut -d' ' -f1)" = "$kver" ] || { echo "The driver isn’t built for kernel $kver. Run install.sh."; exit 1; }
 done
 install -d -m 755 "$dst" "$dst/tools" "$dst/fonts" "$dst/modules/$kver" "$(dirname "$desk")" "$(dirname "$icon")"
-install -m 644 "$built/mt7921-common.ko" "$built/mt7921e.ko" "$dst/modules/$kver/"
+rm -f "$dst/modules/$kver/"*.ko
+for m in "${mods[@]}"; do install -m 644 "$built/$m.ko" "$dst/modules/$kver/"; done
 if mokutil --sb-state 2>/dev/null | grep -q enabled && ! grep -qs "\[none\]" /sys/kernel/security/lockdown; then
 	# Secure Boot only loads modules signed with a key this computer trusts: make one, once
 	if [ ! -e "$key/MOK.priv" ] && ! { grep -qs "new-key" "$(command -v update-secureboot-policy)" && update-secureboot-policy --new-key; }; then
@@ -28,10 +30,10 @@ if mokutil --sb-state 2>/dev/null | grep -q enabled && ! grep -qs "\[none\]" /sy
 		echo "Choose a one-time password now. Then restart; on the blue screen pick Enroll MOK, Continue, Yes, and type it."
 		mokutil --import "$key/MOK.der"; reboot=1
 	fi
-	for m in mt7921-common mt7921e; do "/lib/modules/$kver/build/scripts/sign-file" sha256 "$key/MOK.priv" "$key/MOK.der" "$dst/modules/$kver/$m.ko"; done
+	for m in "${mods[@]}"; do "/lib/modules/$kver/build/scripts/sign-file" sha256 "$key/MOK.priv" "$key/MOK.der" "$dst/modules/$kver/$m.ko"; done
 fi
 install -m 755 "$app/helper" "$dst/helper"
-install -m 755 "$sdr/tools/sdr-up.sh" "$sdr/tools/sdr-down.sh" "$dst/tools/"
+if [ "${1:-}" = --mt7925 ]; then install -m 755 "$app/mt7925-mode" "$dst/tools/"; else install -m 755 "$sdr/tools/sdr-up.sh" "$sdr/tools/sdr-down.sh" "$dst/tools/"; fi
 install -m 755 "$app/../wifi-fpv" "$dst/"
 install -m 644 "$app/../fonts/"* "$dst/fonts/"
 install -m 644 "$app/io.github.wifi-fpv.policy" "$pol"

@@ -17,7 +17,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libjpeg-dev python3-numpy shellcheck
       - run: ./build.sh
       - run: tools/test.sh
-      - run: shellcheck -S error install.sh build.sh app/install.sh app/helper tools/*.sh
+      - run: shellcheck -S error install.sh build.sh app/install.sh app/helper app/mt7925-mode mt7925/build.sh tools/*.sh
   build:
     name: driver on ${{ matrix.image }} ${{ matrix.kernel }}
     strategy:

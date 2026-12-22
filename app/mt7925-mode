@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Experimental. Switches a built-in MT7925 between Wi-Fi and receive mode. mt7925-mode up MODULE_DIR | down. Run by helper, as root.
+set -uo pipefail
+netdev() { local n; for n in /sys/bus/pci/drivers/mt7925e/*/net/*; do [ -e "$n" ] && { basename "$n"; return 0; }; done; return 1; }
+managed() { if command -v nmcli > /dev/null; then timeout 5 nmcli device set "$1" managed "$2" 2>/dev/null; fi; return 0; }
+
+up() {
+	local ko=$1/mt7925e.ko n phy mon=wfpv0 ok=
+	[ "$(modinfo -F vermagic "$ko" 2>/dev/null | cut -d' ' -f1)" = "$(uname -r)" ] || { echo "$ko is not for this kernel"; return 1; }
+	[ -d /sys/module/mt7925_common ] || modprobe mt7925e || return 1
+	for _ in $(seq 20); do netdev > /dev/null && break; sleep .5; done
+	n=$(netdev) || { echo "the card has no Wi-Fi interface"; return 1; }
+	# The stock firmware calibrates the radio and opens its filters when it tunes; our program finds it that way
+	managed "$n" no
+	phy=$(basename "$(readlink -f "/sys/class/net/$n/phy80211")")
+	ip link set "$n" down
+	iw dev $mon del 2>/dev/null
+	if iw phy "$phy" interface add $mon type monitor && ip link set $mon up; then
+		iw dev $mon set freq 5180 160 5250 || iw dev $mon set freq 5180 80 5210 || iw dev $mon set freq 5180 HT20 || echo "could not tune before switching"
+		sleep .3
+	fi
+	iw dev $mon del 2>/dev/null
+	# Bluetooth is on the same chip: out of the way
+	rfkill block bluetooth; sleep 1
+	rmmod btusb btmtk 2>/dev/null; sleep 1
+	rmmod mt7925e || return 1	# mt7925-common stays, it is the system's own
+	insmod "$ko" sdr=1 disable_aspm=1 || return 1
+	for _ in $(seq 40); do [ -e /dev/mt7921_sdr ] && { ok=1; break; }; sleep .25; done
+	[ -n "$ok" ] || { dmesg | grep -E 'wfpv|mt7925e' | tail -8; return 1; }
+}
+down() {
+	local n
+	if [ -d /sys/module/mt7925e ]; then rmmod mt7925e || { echo "rmmod failed"; return 1; }; fi
+	modprobe mt7925e; modprobe btusb; rfkill unblock bluetooth
+	for _ in $(seq 60); do netdev > /dev/null && break; sleep .5; done
+	n=$(netdev) || { echo "Wi-Fi did not come back; restart the computer"; return 1; }
+	managed "$n" yes; echo "Wi-Fi back: $n"
+}
+case ${1:-} in up) up "${2:?module directory}" ;; down) down ;; *) echo "mt7925-mode up MODULE_DIR | down"; exit 1 ;; esac

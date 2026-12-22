@@ -155,18 +155,23 @@ static std::string lan_ip() {
 }
 // Without the right Wi-Fi card there is nothing to start: say so, and say what card there is
 static std::string missing_card() {
-	const char *t = getenv("WIFI_FPV_PCI"); std::string dir = t ? t : "/sys/bus/pci/devices", other; bool any = false;	// WIFI_FPV_PCI: for tests
+	const char *t = getenv("WIFI_FPV_PCI"); std::string dir = t ? t : "/sys/bus/pci/devices", other; bool any = false, mt7925 = false;	// WIFI_FPV_PCI: for tests
 	auto hex = [](const std::string &f) { std::ifstream i(f); std::string s; i >> s; return (int)strtol(s.c_str(), nullptr, 16); };
 	if (DIR *d = opendir(dir.c_str())) {
 		while (dirent *e = readdir(d)) {
 			if (e->d_name[0] == '.') continue;
 			std::string p = dir + "/" + e->d_name; int v = hex(p + "/vendor"), id = hex(p + "/device"); any = true;
 			if ((v == 0x14c3 && (id == 0x7922 || id == 0x0616 || id == 0x7961 || id == 0x0608)) || (v == 0x0b48 && id == 0x7922)) { closedir(d); return ""; }
+			if (v == 0x14c3 && (id == 0x7925 || id == 0x0717)) mt7925 = true;
 			if (hex(p + "/class") >> 8 == 0x0280) other = v == 0x8086 ? "an Intel" : v == 0x10ec ? "a Realtek" : v == 0x168c || v == 0x17cb ? "a Qualcomm" : v == 0x14e4 ? "a Broadcom" : v == 0x14c3 ? "a different MediaTek" : "another";
 		}
 		closedir(d);
 	}
 	if (!any) return "";
+	if (mt7925) {
+		utsname u; uname(&u); std::string m = std::string("/usr/local/lib/wifi-fpv/modules/") + u.release + "/mt7925e.ko";
+		return !t && !access(m.c_str(), F_OK) ? "" : "It has a MediaTek MT7925 Wi-Fi card. Support for it is experimental and has to be switched on: see the README.";
+	}
 	return (other.empty() ? std::string("It has no built-in Wi-Fi card that this app can use.") : "It has " + other + " Wi-Fi card.") + " Receiving needs a MediaTek MT7922 (also sold as AMD RZ616) or MT7921.";
 }
 static bool online_by_wifi() {                                        // would starting cut this computer off?

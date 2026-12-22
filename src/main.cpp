@@ -25,6 +25,8 @@
 #include <netinet/tcp.h>
 #include <string>
 #include <sys/ioctl.h>
+#include <errno.h>
+#include <sys/utsname.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>
@@ -445,10 +447,10 @@ static bool fileoff = false;                    // the recording has the offset 
 static int radio(const std::string &file) {
 	if (!file.empty() && !fileoff) off = 0;
 	if (!file.empty()) want_scan = false;
-	Demod d; Sync s; std::vector<uint32_t> buf(CHUNK / 4); int fd, g = 3; bool live = file.empty();
+	Demod d; Sync s; std::vector<uint32_t> buf(CHUNK / 4); int fd, g = 3; bool live = file.empty(), fixed = false;    // fixed: a card whose sensitivity we can't set (MT7925)
 	fd = open(live ? "/dev/mt7921_sdr" : file.c_str(), O_RDONLY);
 	if (fd < 0) { perror(live ? "/dev/mt7921_sdr" : file.c_str()); return 1; }
-	auto setgain = [&] { mt7921_sdr_gain x{1, (__u32)GAINS[g][0], (__u32)GAINS[g][1], GAINS[g][2]}; if (ioctl(fd, MT7921_SDR_GAIN, &x)) perror("GAIN"); st.gain = g; };
+	auto setgain = [&] { if (fixed) return; mt7921_sdr_gain x{1, (__u32)GAINS[g][0], (__u32)GAINS[g][1], GAINS[g][2]}; if (ioctl(fd, MT7921_SDR_GAIN, &x)) { if (errno == EOPNOTSUPP) fixed = true; else perror("GAIN"); } st.gain = g; };
 	int mhz = want_mhz; st.mhz = mhz;
 	if (live) {
 		__u32 ch = nant == 2 ? 2 : 0; if (ioctl(fd, MT7921_SDR_CHAIN, &ch)) { perror("second antenna unavailable, using one"); nant = 1; }
@@ -463,14 +465,14 @@ static int radio(const std::string &file) {
 	};
 	auto scan = [&] {                             // low sensitivity first (transmitter close by), then high
 		const int NC = NSCAN; const int *CH = SCANCH; int back = mhz; double bp = 0, bo = 99; int bm = 0; scan_found = 0;
-		for (int pass = 0; pass < 2 && !bm && !quit && !halt; pass++) for (int k = 0; k < NC && !quit && !halt; k++) {
-			scan_pct = 100 * (pass * NC + k) / (2 * NC); g = pass ? 0 : 5; if (!go(CH[k])) break;
+		for (int pass = 0; pass < (fixed ? 1 : 2) && !bm && !quit && !halt; pass++) for (int k = 0; k < NC && !quit && !halt; k++) {
+			scan_pct = 100 * (pass * NC + k) / ((fixed ? 1 : 2) * NC); g = pass ? 0 : 5; if (!go(CH[k])) break;
 			st.mhz = CH[k]; d.narrow = true; double pw = 0, t1 = now() + .14; int np = 0, lk = 0;
 			while (now() < t1 && !quit && !halt) {
 				ssize_t n = read(fd, buf.data(), CHUNK); if (n <= 0) break;
 				d.run(buf.data(), n / 4, s.v, s.vw); s.feed(); pw += d.power; np++; lk = s.locked ? lk + 1 : 0;
 			}
-			if (np) scan_pow[k] = 10 * std::log10(pw / np + 1e-3) - (pass ? 26 : 0);        // rough step between the two sensitivities
+			if (np) scan_pow[k] = 10 * std::log10(pw / np + 1e-3) - (pass && !fixed ? 26 : 0);        // rough step between the two sensitivities
 			if (!np || lk < 3 || s.bad > 20) continue;
 			pw /= np; double o = std::fabs(s.blank + .75 * (s.blank - s.tip));      // mid-video should land on 0
 			if (pw > bp * 2 || (pw > bp / 2 && o < bo)) { bp = std::max(bp, pw); bo = o; bm = CH[k]; }
@@ -497,8 +499,8 @@ static int radio(const std::string &file) {
 		if (t - tgain > .25 && npk) {               // slow gain control with hysteresis
 			double m = pk / npk; st.peak = m; pk = 0; npk = 0; tgain = t;
 			lowp = m < .12 ? lowp + 1 : 0;
-			if (live && m > .7 && g < NG - 1) { g++; setgain(); }
-			else if (live && lowp > 2 && g > 0) { g--; lowp = 0; setgain(); }
+			if (live && !fixed && m > .7 && g < NG - 1) { g++; setgain(); }
+			else if (live && !fixed && lowp > 2 && g > 0) { g--; lowp = 0; setgain(); }
 		}
 		if (want_rec.exchange(false)) rec.toggle(scr.h);
 		if (t - tl > 1) { st.load = busy / (t - tl); busy = 0; tl = t; }

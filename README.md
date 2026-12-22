@@ -15,11 +15,11 @@ analog picture in software. When you stop, the card goes back to being a Wi-Fi c
 
 | | |
 |---|---|
-| **Card** | MediaTek **MT7922** (also sold as AMD RZ616), tested. **MT7921** (AMD RZ608) should work but nobody has tried it with this app: [please report](../../issues). |
+| **Card** | MediaTek **MT7922** (also sold as AMD RZ616), tested. **MT7921** (AMD RZ608) should work but nobody has tried it with this app: [please report](../../issues). **MT7925** (AMD RZ717): [experimental](#mt7925-experimental). |
 | **System** | 64-bit Linux: **Ubuntu** 22.04 or 24.04 and relatives that use its kernel, **Debian** 13, **Fedora** or **Arch**. See [which are tested](#which-systems-are-tested). |
 | **Drone** | Analog video, NTSC or PAL, in colour. PAL has only been tested with a generated signal. HDZero, DJI and Walksnail don't work. |
 
-Which card do I have? Run `lspci -nn | grep -i network` and look for `14c3:7922`, `14c3:0616`, `14c3:7961` or `14c3:0608`.
+Which card do I have? Run `lspci -nn | grep -i network` and look for `14c3:7922`, `14c3:0616`, `14c3:7961` or `14c3:0608` (MT7925: `14c3:7925`, `14c3:0717`).
 
 ## Install
 
@@ -45,6 +45,20 @@ takes a few minutes. It asks for your password when it needs it.
 
 Only the standard kernels work: on Arch `linux` and `linux-lts`, not `zen` or `hardened`. Image-based systems such as
 Silverblue and Bazzite don't. If you try one of the untested ones, [tell us how it went](https://github.com/corki1337/wifi-fpv/issues/new/choose).
+
+### MT7925 (experimental)
+
+```sh
+wifi-fpv/install.sh --experimental
+```
+
+**This driver has never run on a real card.** It is built on code that received Wi-Fi signals with an MT7925 on a small ARM
+board, and has only been tested here against a software model of the card. It may show nothing, or freeze the computer until
+you restart it, so save your work first. It writes nothing permanent to the card.
+
+Expect less than from an MT7922: it uses one antenna, and can't lower the card's sensitivity, so keep the drone a few metres
+away. If you have this card, your [report](https://github.com/corki1337/wifi-fpv/issues/new/choose) decides whether this
+becomes a normal feature. `wifi-fpv/install.sh --uninstall` removes it.
 
 ## Use
 
@@ -106,7 +120,7 @@ tools/testsignal.py test.bin
   [FPV_Snowcatcher](https://github.com/Astro-Pete/fpv-snowcatcher) (Windows, Mac, Linux). For Android and Quest there is
   [Kepyur](https://github.com/gilankpam/kepyur). USB adapters don't work with this app.
 - **Windows with the built-in card** isn't possible yet: it needs a Windows driver that nobody has written.
-- **Intel, Qualcomm, Realtek and Broadcom built-in cards** don't work, and neither does MediaTek's newer MT7925. Each would need its own firmware and driver.
+- **Intel, Qualcomm, Realtek and Broadcom built-in cards** don't work. Each would need its own firmware and driver.
 - **Swapping the card:** if yours sits in an M.2 slot, you can often replace it with an MT7922. Check first: some laptops
   have the card soldered on, or only accept certain models.
 
@@ -117,7 +131,7 @@ licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels s
 
 ## Something wrong, or it works on another card?
 
-[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7921, or from anything but Ubuntu 22.04, are
+[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7921 or MT7925, or from anything but Ubuntu 22.04, are
 especially welcome, good or bad.
 
 ## Credits
@@ -125,6 +139,8 @@ especially welcome, good or bad.
 This stands on [mt-wifi-sdr](https://github.com/snokvist/mt-wifi-sdr) by snokvist and
 [mt7922-sdr](https://github.com/unstablerobotgf/mt7922-sdr) by unstablerobotgf, who made the card work as a radio.
 Their work in turn builds on ideas from [BirriaSDR](https://github.com/luigifcruz/BirriaSDR) by Luigi Cruz, which does this with MT7921 USB adapters.
+
+The experimental MT7925 driver is based on the one in [WLAN Commander Sensor](https://github.com/WiFivomFranMan/wlan-commander-sensor) by Kevin Franzen.
 
 ## Licence
 
