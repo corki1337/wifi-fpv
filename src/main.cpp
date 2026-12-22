@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Live analog FPV video from the raw samples of a Wi-Fi card: 40 MS/s IQ in, picture out. Receive only.
+#include <dirent.h>
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <arpa/inet.h>

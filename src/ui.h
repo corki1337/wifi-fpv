@@ -153,6 +153,22 @@ static std::string lan_ip() {
 	if (!connect(f, (sockaddr *)&a, sizeof a) && !getsockname(f, (sockaddr *)&a, &n)) inet_ntop(AF_INET, &a.sin_addr, b, sizeof b);
 	close(f); return b;
 }
+// Without the right Wi-Fi card there is nothing to start: say so, and say what card there is
+static std::string missing_card() {
+	const char *t = getenv("WIFI_FPV_PCI"); std::string dir = t ? t : "/sys/bus/pci/devices", other; bool any = false;	// WIFI_FPV_PCI: for tests
+	auto hex = [](const std::string &f) { std::ifstream i(f); std::string s; i >> s; return (int)strtol(s.c_str(), nullptr, 16); };
+	if (DIR *d = opendir(dir.c_str())) {
+		while (dirent *e = readdir(d)) {
+			if (e->d_name[0] == '.') continue;
+			std::string p = dir + "/" + e->d_name; int v = hex(p + "/vendor"), id = hex(p + "/device"); any = true;
+			if ((v == 0x14c3 && (id == 0x7922 || id == 0x0616 || id == 0x7961 || id == 0x0608)) || (v == 0x0b48 && id == 0x7922)) { closedir(d); return ""; }
+			if (hex(p + "/class") >> 8 == 0x0280) other = v == 0x8086 ? "an Intel" : v == 0x10ec ? "a Realtek" : v == 0x168c || v == 0x17cb ? "a Qualcomm" : v == 0x14e4 ? "a Broadcom" : v == 0x14c3 ? "a different MediaTek" : "another";
+		}
+		closedir(d);
+	}
+	if (!any) return "";
+	return (other.empty() ? std::string("It has no built-in Wi-Fi card that this app can use.") : "It has " + other + " Wi-Fi card.") + " Receiving needs a MediaTek MT7922 (also sold as AMD RZ616) or MT7921.";
+}
 static bool online_by_wifi() {                                        // would starting cut this computer off?
 	std::ifstream f("/proc/net/route"); std::string l, best; int bm = 1 << 30; std::getline(f, l);
 	while (std::getline(f, l)) { char d[32]; unsigned dst; int met; if (sscanf(l.c_str(), "%31s %x %*x %*x %*d %*d %d", d, &dst, &met) == 3 && !dst && met < bm) { bm = met; best = d; } }
@@ -163,6 +179,7 @@ struct Ui {
 	Receiver rx; Canvas cv; SDL_Window *win = nullptr; SDL_Renderer *r = nullptr; SDL_Texture *vid = nullptr, *ovl = nullptr;
 	int band = 4, vh = 0, port; int sheet = 0; bool full = false, wifi = false, shared = false; std::string ip, toast; double ttoast = 0, moved = 0, trec = 0; std::string conf;
 	struct Hit { Rect q; int id; bool on; std::string tip; }; std::vector<Hit> hits; int hot = -1, focus = -1, press = -1; std::vector<uint32_t> buf;
+	std::string nocard;
 	enum { POWER = 1, FIND, RECORD, PHONE, FULL, UNSHARE, CLOSE, SIGNAL, MEASURE, PHOTO, COLOUR, NOISE, RESET, BAND = 100, CHAN = 200 };
 	static constexpr float DIAL = 96, ROW = 72, LOW = 5636, HIGH = 5954;
 
@@ -189,7 +206,7 @@ struct Ui {
 	void tune(int m) { sig = {}; want_mhz = m; if (rx.state != Receiver::ON) st.mhz = m; save(); }
 	void act(int id) {
 		bool on = rx.state == Receiver::ON, scan = scan_pct >= 0;
-		if (id == POWER) { if (on) rx.stop(); else { sig = {}; wifi = online_by_wifi(); rx.start(); } }
+		if (id == POWER) { if (!nocard.empty() && !on) return; if (on) rx.stop(); else { sig = {}; wifi = online_by_wifi(); rx.start(); } }
 		else if (id == FIND && on && !scan) { scan_found = 0; for (auto &p : scan_pow) p = -200; scan_pct = 0; finding = true; want_scan = true; }
 		else if (id == RECORD && on) want_rec = true;
 		else if (id == PHONE && on) { if (sheet == 1) sheet = 0; else { sheet = 1; share(true); } }
@@ -234,7 +251,7 @@ struct Ui {
 	}
 	void controls(float y, float W0) {
 		cv.box({0, y, W0, ROW}, CHASSIS); bool on = rx.state == Receiver::ON, scan = scan_pct >= 0; float x = 18, k = y + 17; const float H = 38;
-		auto s = rx.state.load(); key({x, k, 84, H}, POWER, s == Receiver::ON ? "Stop" : s == Receiver::STARTING ? "Starting" : s == Receiver::STOPPING ? "Stopping" : "Start", s == Receiver::ON || s == Receiver::OFF, true); x += 84 + 22;
+		auto s = rx.state.load(); key({x, k, 84, H}, POWER, s == Receiver::ON ? "Stop" : s == Receiver::STARTING ? "Starting" : s == Receiver::STOPPING ? "Stopping" : "Start", s == Receiver::ON || (s == Receiver::OFF && nocard.empty()), true); x += 84 + 22;
 		cv.text(x, k + 24.5f, "Band", 15, DIM); x += 40;
 		for (int b = 0; b < 5; b++) { Rect q{x, k, 32, H}; bool me = b == band; if (hot == BAND + b || me) cv.box({x + 1, k + 4, 30, 30}, me ? PAPER : KEY, 4); cv.text(x + 16, k + 25, BANDS[b].name, 17, me ? INK : TEXT, 1, .5f); if (focus == BAND + b) cv.box({x - 1, k + 2, 34, 34}, PAPER, 6, 2); hits.push_back({q, BAND + b, true, ""}); x += 32; }
 		x += 20; char b[64]; if (scan) snprintf(b, sizeof b, "Searching %d%%", (int)scan_pct);
@@ -251,6 +268,7 @@ struct Ui {
 	void middle(float W0, float H0) {                                   // words in place of a picture
 		auto s = rx.state.load(); std::string a, b, e = rx.err();
 		if (s == Receiver::OFF && !e.empty()) { a = "Couldn’t start"; b = e; }
+		else if (s == Receiver::OFF && !nocard.empty()) { a = "This computer can’t receive"; b = nocard; }
 		else if (s == Receiver::OFF) { a = "Receiver is off"; b = wifi ? "This computer is online through the same Wi-Fi card, so starting cuts its internet until you stop." : "Starting turns off this computer’s Wi-Fi and Bluetooth. They come back when you stop."; }
 		else if (s == Receiver::STARTING) { a = "Switching the card over"; b = "Enter your password if you’re asked for it."; }
 		else if (s == Receiver::STOPPING) { a = "Giving Wi-Fi back"; b = "This takes a few seconds."; }
@@ -319,7 +337,8 @@ struct Ui {
 		if (!r) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
 		SDL_Cursor *hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND), *arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
 		if (updates && file.empty()) check_update();
-		wifi = online_by_wifi(); if (autostart) rx.start();
+		if (file.empty()) nocard = missing_card();
+		wifi = online_by_wifi(); if (autostart && nocard.empty()) rx.start();
 		std::string drawn; uint64_t seen = 0; std::vector<uint32_t> px; double tdraw = 0, flip = 0, tend = 0; bool white = false, wasrec = false, closing = false; int ow = 0, oh = 0; bool dirty = true, laton = false;
 		for (;;) {
 			SDL_Event e; double t = now();
