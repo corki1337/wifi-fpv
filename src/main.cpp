@@ -125,7 +125,10 @@ static struct Rec {
 		pid_t pid = fork();
 		if (!pid) {
 			setsid(); dup2(p[0], 0);              // Ctrl+C is for us, not for ffmpeg
-			execlp(ff, ff, "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgr0", "-s", sz.c_str(), "-r", rate, "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "19", "-threads", "4", "-pix_fmt", "yuv420p", file.c_str(), (char *)nullptr);
+			// not every ffmpeg can write H.264 (Fedora's): take the first encoder that works
+			execl("/bin/sh", "sh", "-c", "for e in 'libx264 -preset veryfast -crf 19' 'libopenh264 -b:v 8M' 'mpeg4 -q:v 3'; do"
+				" \"$0\" -loglevel quiet -f lavfi -i color=s=320x240 -frames:v 1 -pix_fmt yuv420p -c:v $e -f null - </dev/null && break; done;"
+				" exec \"$0\" -loglevel error -f rawvideo -pix_fmt bgr0 -s $1 -r $2 -i - -c:v $e -threads 4 -pix_fmt yuv420p \"$3\"", ff, sz.c_str(), rate, file.c_str(), (char *)nullptr);
 			_exit(127);
 		}
 		close(p[0]); std::vector<uint32_t> last(W * h, 0xff000000u); double t0 = now(), tf = t0; long cnt = 0; bool ok = pid > 0; const char *why = "";

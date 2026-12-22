@@ -16,7 +16,7 @@ analog picture in software. When you stop, the card goes back to being a Wi-Fi c
 | | |
 |---|---|
 | **Card** | MediaTek **MT7922** (also sold as AMD RZ616), tested. **MT7921** (AMD RZ608) should work but nobody has tried it with this app: [please report](../../issues). |
-| **System** | Ubuntu, or a relative that uses Ubuntu's own kernel. Kernel **6.8** is tested, **7.0** is not yet. 64-bit PC. |
+| **System** | 64-bit Linux: **Ubuntu** 22.04 or 24.04 and relatives that use its kernel, **Debian** 13, **Fedora** or **Arch**. See [which are tested](#which-systems-are-tested). |
 | **Drone** | Analog video, NTSC or PAL, in colour. PAL has only been tested with a generated signal. HDZero, DJI and Walksnail don't work. |
 
 Which card do I have? Run `lspci -nn | grep -i network` and look for `14c3:7922`, `14c3:0616`, `14c3:7961` or `14c3:0608`.
@@ -35,13 +35,24 @@ takes a few minutes. It asks for your password when it needs it.
 - **With Secure Boot on,** the first install asks you to set a one-time password and restart, once, so your computer trusts the driver.
 - **To remove it,** run `wifi-fpv/install.sh --uninstall`.
 
+### Which systems are tested?
+
+| System | Kernel | |
+|---|---|---|
+| Ubuntu 22.04 | 6.8 | **Works**, used with a real drone |
+| Ubuntu 24.04 | 7.0 | Not tried yet |
+| Debian 13, Fedora, Arch | 6.12, 6.18, 7.3, 7.4 | Driver and app build; **nobody has received a picture yet** |
+
+Only the standard kernels work: on Arch `linux` and `linux-lts`, not `zen` or `hardened`. Image-based systems such as
+Silverblue and Bazzite don't. If you try one of the untested ones, [tell us how it went](https://github.com/corki1337/wifi-fpv/issues/new/choose).
+
 ## Use
 
 Press **Start**, then **Find signal**, or pick your channel on the dial. While it receives, this computer's Wi-Fi and
 Bluetooth are off. Wi-Fi comes back when you press **Stop** or close the window, Bluetooth about half a minute later.
 
 - **Phone** shows a QR code: scan it to watch on any phone in your home network. The computer needs a network cable for this.
-- **Record** saves H.264 video to `Videos/FPV`.
+- **Record** saves video to `Videos/FPV`, as H.264 if your ffmpeg can write it.
 - **Signal** shows the last minute of signal quality, how often the picture was lost, and which antenna is doing the
   work. Good for range tests. It also measures the delay with your own drone and screen.
 
@@ -103,7 +114,7 @@ licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels s
 
 ## Something wrong, or it works on another card?
 
-[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7921 or kernel 7.0 are
+[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7921, or from anything but Ubuntu 22.04, are
 especially welcome, good or bad.
 
 ## Credits

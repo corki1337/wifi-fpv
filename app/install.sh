@@ -16,9 +16,13 @@ for m in mt7921-common mt7921e; do
 done
 install -d -m 755 "$dst" "$dst/tools" "$dst/fonts" "$dst/modules/$kver" "$(dirname "$desk")" "$(dirname "$icon")"
 install -m 644 "$built/mt7921-common.ko" "$built/mt7921e.ko" "$dst/modules/$kver/"
-if mokutil --sb-state 2>/dev/null | grep -q enabled; then
+if mokutil --sb-state 2>/dev/null | grep -q enabled && ! grep -qs "\[none\]" /sys/kernel/security/lockdown; then
 	# Secure Boot only loads modules signed with a key this computer trusts: make one, once
-	[ -e "$key/MOK.priv" ] || update-secureboot-policy --new-key
+	if [ ! -e "$key/MOK.priv" ] && ! { grep -qs "new-key" "$(command -v update-secureboot-policy)" && update-secureboot-policy --new-key; }; then
+		key=/var/lib/wifi-fpv; install -d -m 700 "$key"	# not Ubuntu: a key of our own
+		[ -e "$key/MOK.priv" ] || openssl req -new -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=Wi-Fi FPV driver/" -outform DER \
+			-addext "extendedKeyUsage=codeSigning,1.3.6.1.4.1.2312.16.1.2" -keyout "$key/MOK.priv" -out "$key/MOK.der" 2>/dev/null
+	fi
 	if ! mokutil --test-key "$key/MOK.der" | grep -q 'already enrolled'; then
 		echo "Secure Boot is on, so this computer has to be told to trust the driver. This is done once."
 		echo "Choose a one-time password now. Then restart; on the blue screen pick Enroll MOK, Continue, Yes, and type it."
