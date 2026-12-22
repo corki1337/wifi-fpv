@@ -1,5 +1,7 @@
 # Wi-Fi FPV
 
+[![Tests](https://github.com/corki1337/wifi-fpv/actions/workflows/test.yml/badge.svg)](https://github.com/corki1337/wifi-fpv/actions/workflows/test.yml)
+
 **Watch analog 5.8 GHz FPV video with the Wi-Fi card already inside your PC.** No receiver, no goggles, no USB dongle.
 
 ![The app showing a synthetic test signal](docs/live.png)
@@ -28,6 +30,7 @@ git clone https://github.com/corki1337/wifi-fpv && wifi-fpv/install.sh
 This builds the driver for your kernel, then the app, and adds **Wi-Fi FPV** to your applications menu. The first time
 takes a few minutes. It asks for your password when it needs it.
 
+- **To update,** run `cd wifi-fpv && git pull && ./install.sh`. The app tells you when there is a new version: it asks GitHub when it opens, unless started with `--no-update-check`.
 - **After a kernel update,** run `wifi-fpv/install.sh` again.
 - **With Secure Boot on,** the first install asks you to set a one-time password and restart, once, so your computer trusts the driver.
 - **To remove it,** run `wifi-fpv/install.sh --uninstall`.
@@ -97,6 +100,11 @@ tools/testsignal.py test.bin
 
 Receiving is all this app does. Your **transmitter** is another matter: rules differ by country. In the EU, for example,
 licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels such as R1, R2, R7 and R8.
+
+## Something wrong, or it works on another card?
+
+[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7921 or kernel 7.0 are
+especially welcome, good or bad.
 
 ## Credits
 

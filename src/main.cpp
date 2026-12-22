@@ -652,6 +652,19 @@ static int lan_fd = -1;
 static bool lan_open(const std::string &ip, int port) { lan_fd = serve(inet_addr(ip.c_str()), port); lan_on = lan_fd >= 0; return lan_on; }
 static void lan_close() { lan_on = false; if (lan_fd >= 0) shutdown(lan_fd, SHUT_RDWR); lan_fd = -1; }
 
+// Is there a newer version? Asks GitHub for one small file; says nothing when offline
+static bool updates = true;
+static std::mutex newer_m; static std::string newer;
+static void check_update() {
+	std::thread([] {
+		char b[32] = ""; FILE *f = popen("curl -fsS -m 8 https://raw.githubusercontent.com/corki1337/wifi-fpv/main/VERSION 2>/dev/null", "r"); if (!f) return;
+		if (!fgets(b, sizeof b, f)) b[0] = 0;
+		pclose(f);
+		int n[3], o[3]; if (sscanf(b, "%d.%d.%d", n, n + 1, n + 2) != 3 || sscanf(VERSION, "%d.%d.%d", o, o + 1, o + 2) != 3) return;
+		if (std::lexicographical_compare(o, o + 3, n, n + 3)) { std::lock_guard<std::mutex> l(newer_m); newer = std::to_string(n[0]) + "." + std::to_string(n[1]) + "." + std::to_string(n[2]); }
+	}).detach();
+}
+
 #include "ui.h"
 
 static int selftest() {                               // a known 63 ms delay, fields every 16.7 ms, noise
@@ -668,8 +681,8 @@ int main(int ac, char **av) {
 	for (int k = 1; k < ac; k++) {
 		std::string a = av[k]; bool more = k + 1 < ac;
 		if (a == "--file" && more) file = av[++k]; else if (a == "--mhz" && more) { want_mhz = atoi(av[++k]); mhz_given = true; } else if (a == "--helper" && more) helper = av[++k]; else if (a == "--start") autostart = true; else if (a == "--port" && more) port = atoi(av[++k]);
-		else if (a == "--lan") lan = true; else if (a == "--no-window") win = false; else if (a == "--ant" && more) nant = av[++k][0] == '1' ? 1 : 2; else if (a == "--strip" && more) DS = std::clamp(atoi(av[++k]), 1, 40); else if (a == "--off" && more) { off = std::clamp(atoi(av[++k]), -12, 12); fileoff = true; } else if (a == "--recdir" && more) recdir = av[++k]; else if (a == "--mono") colour = false; else if (a == "--no-denoise") denoise = false; else if (a == "--wide") autobw = false; else if (a == "--dump" && more) dump = av[++k]; else if (a == "--selftest") return selftest(); else if (a == "--deemph") deemph = true;
-		else { fprintf(stderr, "wifi-fpv [--start] [--mhz 5917] [--file iq.bin] [--port 8090] [--ant 1|2] [--no-window [--lan]] [--mono] [--no-denoise] [--wide] [--deemph]\n"); return 2; }
+		else if (a == "--lan") lan = true; else if (a == "--no-window") win = false; else if (a == "--ant" && more) nant = av[++k][0] == '1' ? 1 : 2; else if (a == "--strip" && more) DS = std::clamp(atoi(av[++k]), 1, 40); else if (a == "--off" && more) { off = std::clamp(atoi(av[++k]), -12, 12); fileoff = true; } else if (a == "--recdir" && more) recdir = av[++k]; else if (a == "--mono") colour = false; else if (a == "--no-denoise") denoise = false; else if (a == "--wide") autobw = false; else if (a == "--dump" && more) dump = av[++k]; else if (a == "--selftest") return selftest(); else if (a == "--deemph") deemph = true; else if (a == "--no-update-check") updates = false; else if (a == "--version") { puts(VERSION); return 0; }
+		else { fprintf(stderr, "wifi-fpv [--version] [--no-update-check] [--start] [--mhz 5917] [--file iq.bin] [--port 8090] [--ant 1|2] [--no-window [--lan]] [--mono] [--no-denoise] [--wide] [--deemph]\n"); return 2; }
 	}
 	if (want_mhz < 5170 || want_mhz > 5945) { fprintf(stderr, "5170-5945 MHz only\n"); return 2; }
 	signal(SIGPIPE, SIG_IGN); struct sigaction sa{}; sa.sa_handler = [](int) { quit = true; }; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr);

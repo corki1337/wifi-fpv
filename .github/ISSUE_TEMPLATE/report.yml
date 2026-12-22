@@ -1,0 +1,35 @@
+name: It works / it doesn't work
+description: A problem, or a report from a card or system that isn't in the README yet
+body:
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options:
+        - It works
+        - It installs, but there is no picture or a bad one
+        - Installing fails
+        - Wi-Fi didn't come back after Stop
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what the app said. A screenshot helps.
+    validations:
+      required: true
+  - type: input
+    id: drone
+    attributes:
+      label: Drone and channel
+      placeholder: Air65 II, R8, 25 mW, NTSC
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of tools/report.sh
+      description: Run it in the wifi-fpv folder. It leaves out names and addresses, but read it before you paste it.
+      render: text
+    validations:
+      required: true

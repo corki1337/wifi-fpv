@@ -259,6 +259,7 @@ struct Ui {
 		else return;
 		float x = std::max(40.f, W0 * .5f - 260), y = H0 * .44f; if (s == Receiver::ON) cv.box({0, 0, W0, H0}, rgb8(0x151614, .82f));
 		cv.text(x, y, a, 38, TEXT, 1); cv.wrap(x, y + 36, 440, b, 18, DIM);
+		if (s == Receiver::OFF) { std::string n; { std::lock_guard<std::mutex> l(newer_m); n = newer; } cv.text(20, H0 - 18, "Version " VERSION + (n.empty() ? "" : ". Version " + n + " is out: run git pull and install.sh"), 14, n.empty() ? DIM : TEXT); }
 	}
 	float panel(float W0, float H0, const char *title) {                // the paper sheet on the right; returns its text margin
 		float w = 316, x = W0 - w; cv.box({x, 0, w, H0}, PAPER); hits.push_back({{x, 0, w, H0}, -2, false, ""}); cv.text(x + 28, 42, title, 24, INK, 1);
@@ -302,7 +303,7 @@ struct Ui {
 		char b[512]; auto s = rx.state.load(); bool on = s == Receiver::ON; std::string pw; if (scan_pct >= 0 || finding) pw = std::to_string((int)scan_pct);
 		snprintf(b, sizeof b, "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d ", w, h, bar, (int)s, band, (int)st.mhz, (int)want_mhz, hot, focus, sheet, shared, (int)(viewers > 0), full, wifi, on ? (int)st.lock : 0, on ? (int)lround(st.snr) : 0, on ? (int)lround(st.ant * 20) : 0, rec.on ? int(now() - trec) : -1, (int)scan_pct);
 		if (sheet == 2) { char c[96]; snprintf(c, sizeof c, " %f %d %d %d %d %d %f", sig.next, (int)colour, (int)denoise, lat_n, (int)sig.h.size(), sig.lost, lat_typ); pw += c; }
-		pw += sig.weak ? "w" : "";
+		pw += sig.weak ? "w" : ""; { std::lock_guard<std::mutex> l(newer_m); pw += newer; }
 		return b + pw + (now() < ttoast ? toast : "") + rx.err();
 	}
 	int run(const std::string &file, const std::string &dir, const std::string &helper, int prt, bool autostart) {
@@ -317,6 +318,7 @@ struct Ui {
 		r = win ? SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED) : nullptr; if (win && !r) r = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);   // no vsync: less delay
 		if (!r) { fprintf(stderr, "window: %s\n", SDL_GetError()); return 1; }
 		SDL_Cursor *hand = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_HAND), *arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
+		if (updates && file.empty()) check_update();
 		wifi = online_by_wifi(); if (autostart) rx.start();
 		std::string drawn; uint64_t seen = 0; std::vector<uint32_t> px; double tdraw = 0, flip = 0, tend = 0; bool white = false, wasrec = false, closing = false; int ow = 0, oh = 0; bool dirty = true, laton = false;
 		for (;;) {

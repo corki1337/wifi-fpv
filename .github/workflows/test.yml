@@ -1,0 +1,16 @@
+name: Tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libjpeg-dev python3-numpy shellcheck
+      - run: ./build.sh
+      - run: tools/test.sh
+      - run: shellcheck -S error install.sh build.sh app/install.sh app/helper tools/*.sh
