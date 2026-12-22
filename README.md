@@ -1,0 +1,108 @@
+# Wi-Fi FPV
+
+**Watch analog 5.8 GHz FPV video with the Wi-Fi card already inside your PC.** No receiver, no goggles, no USB dongle.
+
+![The app showing a synthetic test signal](docs/live.png)
+
+<sub>The screenshots show a generated test signal, decoded by the app like a real one.</sub>
+
+It switches a MediaTek MT7922 Wi-Fi card to a mode where it hands over raw radio samples, and decodes the drone's
+analog picture in software. When you stop, the card goes back to being a Wi-Fi card. It only receives.
+
+## What you need
+
+| | |
+|---|---|
+| **Card** | MediaTek **MT7922** (also sold as AMD RZ616), tested. **MT7921** (AMD RZ608) should work but nobody has tried it with this app: [please report](../../issues). |
+| **System** | Ubuntu, or a relative that uses Ubuntu's own kernel. Kernel **6.8** is tested, **7.0** is not yet. 64-bit PC. |
+| **Drone** | Analog video, NTSC or PAL, in colour. PAL has only been tested with a generated signal. HDZero, DJI and Walksnail don't work. |
+
+Which card do I have? Run `lspci -nn | grep -i network` and look for `14c3:7922`, `14c3:0616`, `14c3:7961` or `14c3:0608`.
+
+## Install
+
+```sh
+git clone https://github.com/corki1337/wifi-fpv && wifi-fpv/install.sh
+```
+
+This builds the driver for your kernel, then the app, and adds **Wi-Fi FPV** to your applications menu. The first time
+takes a few minutes. It asks for your password when it needs it.
+
+- **After a kernel update,** run `wifi-fpv/install.sh` again.
+- **With Secure Boot on,** the first install asks you to set a one-time password and restart, once, so your computer trusts the driver.
+- **To remove it,** run `wifi-fpv/install.sh --uninstall`.
+
+## Use
+
+Press **Start**, then **Find signal**, or pick your channel on the dial. While it receives, this computer's Wi-Fi and
+Bluetooth are off. They come back when you press **Stop** or close the window.
+
+- **Phone** shows a QR code: scan it to watch on any phone in your home network. The computer needs a network cable for this.
+- **Record** saves H.264 video to `Videos/FPV`.
+- **Signal** shows the last minute of signal quality, how often the picture was lost, and which antenna is doing the
+  work. Good for range tests. It also measures the delay with your own drone and screen.
+
+![The Signal panel](docs/signal.png)
+
+| Key | | Key | |
+|---|---|---|---|
+| `F` | full screen | `T` | Signal panel |
+| `←` `→` | channel | `P` | Phone |
+| `S` | find signal | `L` | measure the delay |
+| `R` | record | `C` | colour |
+| `I` | save picture | `N` | noise reduction |
+
+## How good is it?
+
+Measured on one setup: a Ryzen 7 7700, its built-in MT7922, and a 65 mm whoop sending 10 mW.
+
+- **Delay, from the drone's camera to the screen: about 20 ms typical, 13 to 15 ms at best.** The app measured this itself, by flashing the
+  window and watching for the flash in the received picture. The app's own share is about 2 ms.
+- **Range:** a clean colour picture from the next room, at 29 to 30 dB. Maximum range hasn't been tested.
+- **CPU:** about 15% of this 8-core processor.
+
+Don't race or fly beyond line of sight with it. It's for watching.
+
+## Try it without a card
+
+```sh
+sudo apt install build-essential pkg-config libsdl2-dev libjpeg-dev python3-numpy
+./build.sh
+tools/testsignal.py test.bin
+./wifi-fpv --file test.bin --ant 1 --start
+```
+
+`tools/test.sh` decodes several such signals, clean and noisy, and checks the pictures.
+
+## How it works
+
+1. A modified `mt76` driver from [mt-wifi-sdr](https://github.com/snokvist/mt-wifi-sdr) loads its own small firmware
+   onto the card, which then streams 40 million samples a second from each antenna.
+2. The card cuts out the exact middle of its band, so the app tunes 9 MHz to the side and shifts back in software.
+3. The two antennas are combined by signal quality, then FM is demodulated, sync is tracked through noise, and NTSC
+   or PAL colour is decoded against the colour burst.
+4. Lines go to the screen 8 at a time, as they arrive, without waiting for a full picture.
+
+`src/main.cpp` is the receiver and web server, `src/ui.h` the window, and `app/helper` the only part that runs as root.
+
+## Other cards and Windows
+
+- **USB adapters with RTL8812BU** (TP-Link Archer T3U Plus, T4U v3 and others) don't work here, but these support them:
+  [FPV_Snowcatcher](https://github.com/Astro-Pete/fpv-snowcatcher) for **Windows**, Mac and Linux, and
+  [Kepyur](https://github.com/gilankpam/kepyur) for Android and Quest.
+- **Windows with the built-in card** isn't possible yet: it needs a Windows driver that nobody has written.
+- **Intel, Qualcomm and Realtek built-in cards** don't work. Each would need its own firmware and driver.
+
+## Is it legal?
+
+Receiving is all this app does. Your **transmitter** is another matter: rules differ by country. In the EU, for example,
+licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels such as R1, R2, R7 and R8.
+
+## Credits
+
+This stands on [mt-wifi-sdr](https://github.com/snokvist/mt-wifi-sdr) by snokvist and
+[mt7922-sdr](https://github.com/unstablerobotgf/mt7922-sdr) by unstablerobotgf, who made the card work as a radio.
+
+## Licence
+
+MIT. Exceptions are in [THIRD_PARTY.md](THIRD_PARTY.md).

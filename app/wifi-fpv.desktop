@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi FPV
+Comment=Watch analog FPV video with the built-in Wi-Fi card
+Exec=/usr/local/lib/wifi-fpv/wifi-fpv
+Icon=wifi-fpv
+Categories=AudioVideo;Video;
+StartupWMClass=wifi-fpv

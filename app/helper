@@ -1,0 +1,54 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Wi-Fi FPV: the only part that runs as root. Started by pkexec, takes no arguments.
+# Switches the card to receive mode, prints READY and waits. When its input ends (also after an app crash) Wi-Fi comes back.
+# Commands on stdin: lan-on, lan-off (firewall opening for the home network), stop.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset SDR_TX BASH_ENV ENV
+cd / || exit 1
+here=/usr/local/lib/wifi-fpv
+mods=$here/modules/$(uname -r)
+[ "$(id -u)" = 0 ] || { echo "ERROR Administrator rights are needed."; exit 1; }
+exec 9>/run/wifi-fpv.lock; flock -n 9 || { echo "ERROR The receiver is already running."; exit 1; }
+[ -e "$mods/mt7921e.ko" ] || { echo "ERROR The driver isn’t built for this kernel ($(uname -r)). Run install.sh again."; exit 1; }
+
+rule=
+lan_off() { [ -n "$rule" ] && ufw delete allow from "$rule" to any port 8090 proto tcp >/dev/null 2>&1; rule=; }
+lan_on() {
+	[ -n "$rule" ] && return
+	local dev net
+	dev=$(ip -4 route show default | sed -n '1s/.* dev \([^ ]*\).*/\1/p')
+	net=$(ip -4 route show dev "$dev" proto kernel scope link | sed -n '1s/^\([0-9.]*\/[0-9]*\).*/\1/p')
+	[ -n "$net" ] && ufw status 2>/dev/null | grep -q '^Status: active' || return
+	ufw allow from "$net" to any port 8090 proto tcp 2>&1 | grep -q '^Rule added' && rule=$net	# never touch a rule that was there before
+}
+idle() {	# wait until the app lets go of the card
+	for _ in $(seq 40); do [ "$(cat /sys/module/mt7921e/refcnt 2>/dev/null || echo 0)" = 0 ] && return 0; sleep .25; done
+	return 1
+}
+down() {
+	trap '' INT TERM HUP PIPE
+	lan_off
+	idle || { echo "ERROR The card is still in use."; return 1; }
+	bash "$here/tools/sdr-down.sh" >&2 9>&- || { modprobe mt7921e; modprobe btusb; rfkill unblock bluetooth; } 9>&-
+}
+if grep -qs Y /sys/module/mt7921_common/parameters/sdr; then	# left over from a crash, or running from a terminal
+	[ "$(cat /sys/module/mt7921e/refcnt 2>/dev/null || echo 0)" = 0 ] || { echo "ERROR The receiver is already running in a terminal. Close it first."; exit 1; }
+	down
+fi
+trap 'down; exit' EXIT
+trap 'exit' INT TERM HUP PIPE
+bash "$here/tools/sdr-up.sh" "$mods" >&2 9>&-
+[ -e /dev/mt7921_sdr ] || { echo "ERROR The card didn’t switch to receive mode. Restart the computer and try again."; exit 1; }
+# The picture must keep up when the computer is busy: raise the app that started us (and only that)
+if [ "$(readlink "/proc/$PPID/exe")" = "$here/wifi-fpv" ]; then
+	for t in /proc/"$PPID"/task/*; do renice -n -10 -p "${t##*/}"; done >/dev/null 2>&1
+fi
+echo READY
+while read -r cmd; do
+	case $cmd in
+	lan-on) lan_on; echo "LAN ${rule:-unchanged}" ;;
+	lan-off) lan_off ;;
+	stop) break ;;
+	esac
+done

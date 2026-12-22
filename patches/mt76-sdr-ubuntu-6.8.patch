@@ -1,0 +1,99 @@
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/compat/linux/unaligned.h b/drivers/net/wireless/mediatek/mt76/mt7921/compat/linux/unaligned.h
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/compat/linux/unaligned.h	1970-01-01 01:00:00.000000000 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/compat/linux/unaligned.h	2026-12-22 10:58:27.843267716 +0100
+@@ -0,0 +1,3 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/* <linux/unaligned.h> appeared in 6.12 */
++#include <asm/unaligned.h>
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/init.c b/drivers/net/wireless/mediatek/mt76/mt7921/init.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/init.c	2026-12-22 10:58:27.820267739 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/init.c	2026-12-22 10:58:27.831267729 +0100
+@@ -225,6 +225,13 @@
+ 					      init_work);
+ 	int ret;
+ 
++	if (mt7921_sdr) {
++		/* SDR mode: one boot attempt, no retries, no mac80211 */
++		set_bit(MT76_STATE_INITIALIZED, &dev->mphy.state);
++		mt792x_mcu_init(dev);
++		return;
++	}
++
+ 	ret = mt7921_init_hardware(dev);
+ 	if (ret)
+ 		return;
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/Makefile b/drivers/net/wireless/mediatek/mt76/mt7921/Makefile
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/Makefile	2026-12-22 10:58:27.820267739 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/Makefile	2026-12-22 10:58:27.840267719 +0100
+@@ -5,8 +5,11 @@
+ obj-$(CONFIG_MT7921S) += mt7921s.o
+ obj-$(CONFIG_MT7921U) += mt7921u.o
+ 
+-mt7921-common-y := mac.o mcu.o main.o init.o debugfs.o
++mt7921-common-y := mac.o mcu.o main.o init.o debugfs.o sdr_rx.o
+ mt7921-common-$(CONFIG_NL80211_TESTMODE) += testmode.o
+-mt7921e-y := pci.o pci_mac.o pci_mcu.o
++mt7921e-y := pci.o pci_mac.o pci_mcu.o sdr_mcu.o sdr_rf.o sdr_stream.o
+ mt7921s-y := sdio.o sdio_mac.o sdio_mcu.o
+ mt7921u-y := usb.o
++
++# 6.8 has no <linux/unaligned.h>
++ccflags-y += -I$(src)/compat
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c	2026-12-22 10:58:27.820267739 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c	2026-12-22 10:58:27.840267719 +0100
+@@ -309,6 +309,9 @@
+ {
+ 	struct mt76_connac2_mcu_rxd *rxd;
+ 
++	if (mt7921_sdr && mt7921_sdr_rx(skb))
++		return;
++
+ 	if (skb_linearize(skb))
+ 		return;
+ 
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h	2026-12-22 10:58:27.820267739 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h	2026-12-22 10:58:27.831267729 +0100
+@@ -6,6 +6,7 @@
+ 
+ #include "../mt792x.h"
+ #include "regs.h"
++#include "sdr.h"
+ 
+ #define MT7921_TX_RING_SIZE		2048
+ #define MT7921_TX_MCU_RING_SIZE		256
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/pci.c b/drivers/net/wireless/mediatek/mt76/mt7921/pci.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/pci.c	2026-12-22 10:58:27.820267739 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/pci.c	2026-12-22 10:58:27.831267729 +0100
+@@ -192,7 +192,8 @@
+ 	/* event from WM before firmware download */
+ 	ret = mt76_queue_alloc(dev, &dev->mt76.q_rx[MT_RXQ_MCU],
+ 			       MT7921_RXQ_MCU_WM,
+-			       MT7921_RX_MCU_RING_SIZE,
++			       /* SDR mode: an 8 KiB sample event spans 5 RX buffers, ~20k events/s at 40 MSps */
++			       mt7921_sdr ? 512 : MT7921_RX_MCU_RING_SIZE,
+ 			       MT_RX_BUF_SIZE, MT_RX_EVENT_RING_BASE);
+ 	if (ret)
+ 		return ret;
+@@ -386,6 +387,8 @@
+ 	struct mt76_dev *mdev = pci_get_drvdata(pdev);
+ 	struct mt792x_dev *dev = container_of(mdev, struct mt792x_dev, mt76);
+ 
++	if (mt7921_sdr)	/* stop the stream before the host DMA rings go away */
++		mt7921e_sdr_shutdown(dev);
+ 	mt7921e_unregister_device(dev);
+ 	set_bit(MT76_REMOVED, &mdev->phy.state);
+ 	devm_free_irq(&pdev->dev, pdev->irq, dev);
+diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/pci_mcu.c b/drivers/net/wireless/mediatek/mt76/mt7921/pci_mcu.c
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/pci_mcu.c	2026-12-22 10:58:27.820267739 +0100
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/pci_mcu.c	2026-12-22 10:58:27.831267729 +0100
+@@ -55,7 +55,7 @@
+ 
+ 	mt76_rmw_field(dev, MT_PCIE_MAC_PM, MT_PCIE_MAC_PM_L0S_DIS, 1);
+ 
+-	err = mt7921_run_firmware(dev);
++	err = mt7921_sdr ? mt7921e_sdr_boot(dev) : mt7921_run_firmware(dev);
+ 
+ 	mt76_queue_tx_cleanup(dev, dev->mt76.q_mcu[MT_MCUQ_FWDL], false);
+ 

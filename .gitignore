@@ -1,0 +1,5 @@
+.build/
+/wifi-fpv
+*.bin
+*.mkv
+__pycache__/
