@@ -101,11 +101,14 @@ tools/testsignal.py test.bin
 
 ## Other cards and Windows
 
-- **USB adapters with RTL8812BU** (TP-Link Archer T3U Plus, T4U v3 and others) don't work here, but these support them:
-  [FPV_Snowcatcher](https://github.com/Astro-Pete/fpv-snowcatcher) for **Windows**, Mac and Linux, and
-  [Kepyur](https://github.com/gilankpam/kepyur) for Android and Quest.
+- **On Windows,** use a USB adapter with RTL8812BU (TP-Link Archer T3U Plus, T4U v3 and others) and one of these apps:
+  [PlayRX](https://github.com/scerstt/PlayRX) (Windows, Mac) or
+  [FPV_Snowcatcher](https://github.com/Astro-Pete/fpv-snowcatcher) (Windows, Mac, Linux). For Android and Quest there is
+  [Kepyur](https://github.com/gilankpam/kepyur). USB adapters don't work with this app.
 - **Windows with the built-in card** isn't possible yet: it needs a Windows driver that nobody has written.
-- **Intel, Qualcomm and Realtek built-in cards** don't work. Each would need its own firmware and driver.
+- **Intel, Qualcomm, Realtek and Broadcom built-in cards** don't work, and neither does MediaTek's newer MT7925. Each would need its own firmware and driver.
+- **Swapping the card:** if yours sits in an M.2 slot, you can often replace it with an MT7922. Check first: some laptops
+  have the card soldered on, or only accept certain models.
 
 ## Is it legal?
 
