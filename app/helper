@@ -26,19 +26,55 @@ idle() {	# wait until the app lets go of the card
 	for _ in $(seq 40); do [ "$(cat /sys/module/mt7921e/refcnt 2>/dev/null || echo 0)" = 0 ] && return 0; sleep .25; done
 	return 1
 }
+# Bluetooth sits on the same chip, so it goes off too. It comes back only some 20 s after Wi-Fi, and then the system
+# puts it back to "blocked", as it was while receiving. So remember how it was, and see to it from the background.
+bt=/run/wifi-fpv-bluetooth
+bt_save() {
+	[ -s "$bt" ] && return	# started again before it was back: what we remember still counts
+	if timeout 3 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then echo on > "$bt"
+	elif rfkill -rno TYPE,SOFT 2>/dev/null | grep -q '^bluetooth unblocked'; then echo unblocked > "$bt"; fi
+}
+bt_back() {
+	[ -s "$bt" ] || return
+	setsid bash -c '
+		sleep 2; ok=0
+		for _ in $(seq 60); do
+			flock -n "$2" true || exit 0	# receiving again
+			case $(rfkill -rno TYPE,SOFT | grep "^bluetooth") in
+			*" blocked"*) ok=0; rfkill unblock bluetooth ;;
+			*unblocked*) ok=$((ok + 1)) ;;
+			esac
+			[ $ok -ge 4 ] && break
+			sleep 1
+		done
+		if [ $ok -ge 4 ] && [ "$(cat "$1")" = on ]; then
+			for _ in $(seq 60); do	# the controller needs some 20 s to start
+				flock -n "$2" true || exit 0
+				case $(timeout 3 bluetoothctl show 2>/dev/null) in
+				*"Powered: yes"*) break ;;
+				*"Powered: no"*) rfkill unblock bluetooth; timeout 3 bluetoothctl power on ;;
+				esac
+				sleep 1
+			done
+		fi
+		rm -f "$1"' _ "$bt" /run/wifi-fpv.lock </dev/null >/dev/null 2>&1 9>&- &
+}
 down() {
 	trap '' INT TERM HUP PIPE
 	lan_off
 	idle || { echo "ERROR The card is still in use."; return 1; }
 	bash "$here/tools/sdr-down.sh" >&2 9>&- || { modprobe mt7921e; modprobe btusb; rfkill unblock bluetooth; } 9>&-
+	[ "${1:-}" = again ] || bt_back
 }
 if grep -qs Y /sys/module/mt7921_common/parameters/sdr; then	# left over from a crash, or running from a terminal
 	[ "$(cat /sys/module/mt7921e/refcnt 2>/dev/null || echo 0)" = 0 ] || { echo "ERROR The receiver is already running in a terminal. Close it first."; exit 1; }
-	down
+	down again
 fi
 trap 'down; exit' EXIT
 trap 'exit' INT TERM HUP PIPE
+bt_save
 bash "$here/tools/sdr-up.sh" "$mods" >&2 9>&-
+rm -f /run/mt7922-bt-on	# that is bt_back's job; sdr-down.sh would keep Stop waiting for it
 [ -e /dev/mt7921_sdr ] || { echo "ERROR The card didn’t switch to receive mode. Restart the computer and try again."; exit 1; }
 # The picture must keep up when the computer is busy: raise the app that started us (and only that)
 if [ "$(readlink "/proc/$PPID/exe")" = "$here/wifi-fpv" ]; then

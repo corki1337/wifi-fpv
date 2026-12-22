@@ -38,7 +38,7 @@ takes a few minutes. It asks for your password when it needs it.
 ## Use
 
 Press **Start**, then **Find signal**, or pick your channel on the dial. While it receives, this computer's Wi-Fi and
-Bluetooth are off. They come back when you press **Stop** or close the window.
+Bluetooth are off. Wi-Fi comes back when you press **Stop** or close the window, Bluetooth about half a minute later.
 
 - **Phone** shows a QR code: scan it to watch on any phone in your home network. The computer needs a network cable for this.
 - **Record** saves H.264 video to `Videos/FPV`.
