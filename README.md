@@ -121,6 +121,7 @@ especially welcome, good or bad.
 
 This stands on [mt-wifi-sdr](https://github.com/snokvist/mt-wifi-sdr) by snokvist and
 [mt7922-sdr](https://github.com/unstablerobotgf/mt7922-sdr) by unstablerobotgf, who made the card work as a radio.
+Their work in turn builds on ideas from [BirriaSDR](https://github.com/luigifcruz/BirriaSDR) by Luigi Cruz, which does this with MT7921 USB adapters.
 
 ## Licence
 
