@@ -15,7 +15,7 @@ analog picture in software. When you stop, the card goes back to being a Wi-Fi c
 
 | | |
 |---|---|
-| **Card** | MediaTek **MT7922** (also sold as AMD RZ616), tested. **MT7921** (AMD RZ608) should work but nobody has tried it with this app: [please report](../../issues). **MT7925** (AMD RZ717): [experimental](#mt7925-experimental). |
+| **Card** | MediaTek **MT7922** (also sold as AMD RZ616) and **MT7921** (AMD RZ608), both used with real drones. **MT7925** (AMD RZ717): [experimental](#mt7925-experimental). |
 | **System** | 64-bit Linux: **Ubuntu** 22.04 or 24.04 and relatives that use its kernel, **Debian** 13, **Fedora** or **Arch**. See [which are tested](#which-systems-are-tested). |
 | **Drone** | Analog video, NTSC or PAL, in colour. PAL has only been tested with a generated signal. HDZero, DJI and Walksnail don't work. |
 
@@ -40,8 +40,9 @@ takes a few minutes. It asks for your password when it needs it.
 | System | Kernel | |
 |---|---|---|
 | Ubuntu 22.04 | 6.8 | **Works**, used with a real drone |
-| Ubuntu 24.04 | 7.0 | Not tried yet |
-| Debian 13, Fedora, Arch | 6.12, 6.18, 7.3, 7.4 | Driver and app build; **nobody has received a picture yet** |
+| Ubuntu 24.04, Linux Mint 22 | 7.0 | **Works**: [reported on Mint 22.3](https://github.com/corki1337/wifi-fpv/issues/1) with an MT7921 |
+| Fedora | 7.3, 7.4 | **Works**: [reported on Fedora 45](https://github.com/corki1337/wifi-fpv/issues/2), kernel 7.3, with an MT7921 |
+| Debian 13, Arch | 6.12, 6.18, 7.3, 7.4 | Driver and app build; **nobody has received a picture yet** |
 
 Only the standard kernels work: on Arch `linux` and `linux-lts`, not `zen` or `hardened`. Image-based systems such as
 Silverblue and Bazzite don't. If you try one of the untested ones, [tell us how it went](https://github.com/corki1337/wifi-fpv/issues/new/choose).
@@ -131,7 +132,7 @@ licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels s
 
 ## Something wrong, or it works on another card?
 
-[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7921 or MT7925, or from anything but Ubuntu 22.04, are
+[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7925, or from Debian or Arch, are
 especially welcome, good or bad.
 
 ## Credits

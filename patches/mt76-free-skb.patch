@@ -1,0 +1,16 @@
+Newer kernels free the buffer when skb_linearize() fails; older ones leak it. The driver patch is made for the newer
+code, so install.sh applies this first where it is missing (Ubuntu 7.0.0-38 and older, many 6.12 and 6.18 releases).
+--- a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
++++ b/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c
+@@ -354,8 +354,10 @@
+ {
+ 	struct mt76_connac2_mcu_rxd *rxd;
+ 
+-	if (skb_linearize(skb))
++	if (skb_linearize(skb)) {
++		dev_kfree_skb(skb);
+ 		return;
++	}
+ 
+ 	rxd = (struct mt76_connac2_mcu_rxd *)skb->data;
+ 

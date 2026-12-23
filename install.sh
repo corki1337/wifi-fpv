@@ -21,7 +21,7 @@ card= new=
 for d in /sys/bus/pci/devices/*; do
 	case "$(cat "$d/vendor") $(cat "$d/device")" in
 	"0x14c3 0x7922" | "0x14c3 0x0616" | "0x0b48 0x7922") card="MT7922" ;;
-	"0x14c3 0x7961" | "0x14c3 0x0608") card="MT7921 (untested: please report how it goes)" ;;
+	"0x14c3 0x7961" | "0x14c3 0x0608") card="MT7921" ;;
 	"0x14c3 0x7925" | "0x14c3 0x0717") new=1 ;;
 	esac
 done
@@ -116,6 +116,9 @@ else
 	if [ -n "$exp" ]; then
 		mt7925/build.sh "$work/linux/$mt76" "/lib/modules/$kver/build" "$work/mt7925" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
 	else
+		# the 7.0 patch expects a fix that older kernels don't have yet: add it where it is missing
+		fix=$here/patches/mt76-free-skb.patch
+		if [ "$patch" = "$sdr/driver/mt76-sdr-ubuntu-7.0.patch" ] && patch -d "$work/linux" -p1 -N -F0 --dry-run --quiet < "$fix" > /dev/null 2>&1; then patch="$fix $patch"; fi
 		NDS32_CROSS=$sdr/.toolchain/nds32/bin/nds32le-elf- MT76_PATCH=$patch KMAKE_ARGS="CONFIG_DEBUG_INFO_BTF_MODULES=" \
 			bash "$sdr/tools/build.sh" "$work/linux/$mt76" "/lib/modules/$kver/build" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
 	fi
