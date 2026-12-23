@@ -21,7 +21,8 @@ if mokutil --sb-state 2>/dev/null | grep -q enabled && ! grep -qs "\[none\]" /sy
 		[ -e "$key/MOK.priv" ] || openssl req -new -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=Wi-Fi FPV driver/" -outform DER \
 			-addext "extendedKeyUsage=codeSigning,1.3.6.1.4.1.2312.16.1.2" -keyout "$key/MOK.priv" -out "$key/MOK.der" 2>/dev/null
 	fi
-	if ! mokutil --test-key "$key/MOK.der" | grep -q 'already enrolled'; then
+	trusted=$(mokutil --test-key "$key/MOK.der" 2>&1 || true)	# its exit status is 1 when the key is trusted
+	if [[ $trusted != *"already enrolled"* ]]; then
 		[ "${2:-}" = --ask ] || { echo "Secure Boot doesn’t trust the driver’s key yet. Run install.sh."; exit 1; }
 		echo "Secure Boot is on, so this computer has to be told to trust the driver. This is done once."
 		echo "Choose a one-time password now. Then restart; on the blue screen pick Enroll MOK, Continue, Yes, and type it."
