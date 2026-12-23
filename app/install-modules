@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Puts built driver modules in place for the running kernel, signed if Secure Boot needs it. Runs as root.
+#   install-modules DIR [--ask]     --ask: may ask to trust a new signing key (exit status 3: restart needed)
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+built=$(realpath "$1"); kver=$(uname -r); all=/usr/local/lib/wifi-fpv/modules; new=$all/.new; reboot=
+mods=(mt7921-common mt7921e); [ ! -e "$built/mt7925e.ko" ] || mods=(mt7925e)
+rm -rf "$new"; install -d -m 755 "$new"
+for m in "${mods[@]}"; do
+	f=$built/$m.ko
+	[ -f "$f" ] && [ "$(realpath "$f")" = "$f" ] || { echo "$f is missing"; exit 1; }	# no links: an unprivileged user built this
+	install -m 644 "$f" "$new/"
+	[ "$(modinfo -F vermagic "$new/$m.ko" | cut -d' ' -f1)" = "$kver" ] || { echo "The driver isn’t built for kernel $kver. Run install.sh."; exit 1; }
+done
+if mokutil --sb-state 2>/dev/null | grep -q enabled && ! grep -qs "\[none\]" /sys/kernel/security/lockdown; then
+	# Secure Boot only loads modules signed with a key this computer trusts: make one, once
+	key=/var/lib/shim-signed/mok
+	if [ ! -e "$key/MOK.priv" ] && ! { grep -qs "new-key" "$(command -v update-secureboot-policy)" && update-secureboot-policy --new-key; }; then
+		key=/var/lib/wifi-fpv; install -d -m 700 "$key"	# not Ubuntu: a key of our own
+		[ -e "$key/MOK.priv" ] || openssl req -new -x509 -newkey rsa:2048 -nodes -days 36500 -subj "/CN=Wi-Fi FPV driver/" -outform DER \
+			-addext "extendedKeyUsage=codeSigning,1.3.6.1.4.1.2312.16.1.2" -keyout "$key/MOK.priv" -out "$key/MOK.der" 2>/dev/null
+	fi
+	if ! mokutil --test-key "$key/MOK.der" | grep -q 'already enrolled'; then
+		[ "${2:-}" = --ask ] || { echo "Secure Boot doesn’t trust the driver’s key yet. Run install.sh."; exit 1; }
+		echo "Secure Boot is on, so this computer has to be told to trust the driver. This is done once."
+		echo "Choose a one-time password now. Then restart; on the blue screen pick Enroll MOK, Continue, Yes, and type it."
+		mokutil --import "$key/MOK.der"; reboot=1
+	fi
+	for m in "${mods[@]}"; do "/lib/modules/$kver/build/scripts/sign-file" sha256 "$key/MOK.priv" "$key/MOK.der" "$new/$m.ko"; done
+fi
+rm -rf "${all:?}/$kver"; mv "$new" "$all/$kver"
+for d in "$all"/*; do [ -e "/lib/modules/${d##*/}/kernel" ] || [ "${d##*/}" = "$kver" ] || rm -rf "$d"; done	# kernels that are gone
+[ -z "$reboot" ] || exit 3

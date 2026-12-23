@@ -1,0 +1,10 @@
+[Unit]
+Description=Check that the Wi-Fi FPV driver fits the kernel
+
+[Timer]
+# Again after a while, in case there was no network. When the driver is there, the service does nothing
+OnBootSec=2min
+OnUnitInactiveSec=1h
+
+[Install]
+WantedBy=timers.target

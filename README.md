@@ -31,7 +31,7 @@ This builds the driver for your kernel, then the app, and adds **Wi-Fi FPV** to 
 takes a few minutes. It asks for your password when it needs it.
 
 - **To update,** run `cd wifi-fpv && git pull && ./install.sh`. The app tells you when there is a new version: it asks GitHub when it opens, unless started with `--no-update-check`.
-- **After a kernel update,** run `wifi-fpv/install.sh` again.
+- **After a kernel update,** the driver is built again by itself, in the background, a few minutes after the restart. It needs the internet. If it fails, run `wifi-fpv/install.sh` again.
 - **With Secure Boot on,** the first install asks you to set a one-time password and restart, once, so your computer trusts the driver.
 - **To remove it,** run `wifi-fpv/install.sh --uninstall`.
 

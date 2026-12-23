@@ -12,7 +12,14 @@ mods=$here/modules/$(uname -r)
 exec 9>/run/wifi-fpv.lock; flock -n 9 || { echo "ERROR The receiver is already running."; exit 1; }
 drv=mt7921e
 [ -e "$mods/mt7921e.ko" ] || { [ -e "$mods/mt7925e.ko" ] && drv=mt7925e; }	# experimental, see mt7925/
-[ -e "$mods/$drv.ko" ] || { echo "ERROR The driver isn’t built for this kernel ($(uname -r)). Run install.sh again."; exit 1; }
+if [ ! -e "$mods/$drv.ko" ]; then	# a new kernel: wifi-fpv-driver.service builds the driver for it
+	if [ "$(systemctl show -p ActiveState --value wifi-fpv-driver.service 2>/dev/null)" = activating ]; then
+		echo "ERROR The system has a new kernel, and the driver is being built for it. Try again in a few minutes."
+	elif [ "$(systemctl show -p Result --value wifi-fpv-driver.service 2>/dev/null)" = success ] && systemctl start --no-block wifi-fpv-driver.service 2>/dev/null; then
+		echo "ERROR The system has a new kernel. The driver is now being built for it: try again in a few minutes."
+	else echo "ERROR The driver could not be built for the new kernel ($(uname -r)). Go online and run install.sh again."; fi
+	exit 1
+fi
 
 rule=
 lan_off() { [ -n "$rule" ] && ufw delete allow from "$rule" to any port 8090 proto tcp >/dev/null 2>&1; rule=; }

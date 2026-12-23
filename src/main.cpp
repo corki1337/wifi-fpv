@@ -26,7 +26,6 @@
 #include <string>
 #include <sys/ioctl.h>
 #include <errno.h>
-#include <sys/utsname.h>
 #include <sys/socket.h>
 #include <thread>
 #include <unistd.h>

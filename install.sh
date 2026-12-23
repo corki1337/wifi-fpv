@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Installs Wi-Fi FPV: builds the receive driver for the running kernel and the app, then puts both in place.
-#   ./install.sh                 run it again after a kernel update
+#   ./install.sh
 #   ./install.sh --build-only    build, install nothing
+#   ./install.sh --driver-only   build only the driver, with the packages that are there (used after kernel updates)
 #   ./install.sh --uninstall
 #   ./install.sh --experimental  for the MT7925, which nobody has tried yet (also with --build-only)
 # Run it as yourself: it asks for your password only for the steps that need it.
@@ -10,8 +11,8 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); work=$here/.build; cd "$here"
 say() { printf '\n%s\n' "$*"; }
 die() { printf '\nStopped: %s\n' "$*" >&2; exit 1; }
-only= exp=
-for a in "$@"; do case $a in --build-only) only=1 ;; --experimental) exp=1 ;; --uninstall) ;; *) die "unknown option $a" ;; esac; done
+only= exp= drv=
+for a in "$@"; do case $a in --build-only) only=1 ;; --driver-only) only=1 drv=1 ;; --experimental) exp=1 ;; --uninstall) ;; *) die "unknown option $a" ;; esac; done
 [ "${1:-}" = --uninstall ] && exec sudo "$here/app/install.sh" --uninstall
 [ "$(id -u)" != 0 ] || [ -n "$only" ] || die "run this as yourself, without sudo."
 root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
@@ -81,11 +82,13 @@ arch)
 esac
 [ -z "$exp" ] || pkgs+=(iw)
 need=()
+if [ -z "$drv" ]; then
 for p in "${pkgs[@]}"; do have "$p" || need+=("$p"); done
 command -v ffmpeg > /dev/null || [ -n "$(ls ~/.local/bin/ffmpeg ~/bin/ffmpeg ~/tools/bin/ffmpeg 2>/dev/null)" ] || need+=($media)
 if [ ${#need[@]} -gt 0 ]; then
 	say "Installing packages: ${need[*]}"
 	get "${need[@]}" || die "could not install the packages. Update the system ($update), restart, then try again."
+fi
 fi
 [ -e "/lib/modules/$kver/build/Makefile" ] || die "the headers for the running kernel $kver aren't there, probably because a newer kernel is installed. Update the system ($update), restart, then try again."
 
@@ -125,6 +128,8 @@ else
 	! grep -q "undefined!" "$work/driver.log" || die "the driver doesn't fit this kernel, see $work/driver.log"
 	rm -rf "$work/linux"; echo "$stamp" > "$work/built${exp:+-mt7925}"
 fi
+
+[ -z "$drv" ] || exit 0
 
 # 4. App
 say "App: building."

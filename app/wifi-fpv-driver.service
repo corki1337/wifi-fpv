@@ -1,0 +1,20 @@
+[Unit]
+Description=Build the Wi-Fi FPV driver for a new kernel
+ConditionPathExists=!/usr/local/lib/wifi-fpv/modules/%v
+Wants=network-online.target
+After=network-online.target
+# Not over and over if it can’t work
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+CacheDirectory=wifi-fpv
+# "+" runs a step as root. Through bash, because SELinux may not let systemd start scripts from /usr/local/lib
+ExecStartPre=+/bin/bash /usr/local/lib/wifi-fpv/rebuild headers
+ExecStart=/bin/bash /usr/local/lib/wifi-fpv/rebuild build
+ExecStartPost=+/bin/bash /usr/local/lib/wifi-fpv/rebuild install
+TimeoutStartSec=45min
+Nice=19
+IOSchedulingClass=idle

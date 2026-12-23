@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Builds the driver again after a kernel update. Run by wifi-fpv-driver.service, one step at a time:
+#   headers (root), build (a user without rights, because it compiles downloaded code), install (root)
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+here=/usr/local/lib/wifi-fpv; work=/var/cache/wifi-fpv/build; kver=$(uname -r)
+case ${1:-} in
+headers)
+	[ ! -e "/lib/modules/$kver/build/Makefile" ] || exit 0
+	echo "Installing the headers for kernel $kver."
+	if command -v apt-get > /dev/null; then
+		export DEBIAN_FRONTEND=noninteractive
+		get() { apt-get -o DPkg::Lock::Timeout=900 install -y --no-install-recommends "linux-headers-$kver"; }
+		get || { apt-get -o DPkg::Lock::Timeout=900 update; get; }
+	elif command -v dnf > /dev/null; then dnf install -y "kernel-devel-$kver"
+	else echo "The headers for kernel $kver are missing. Update the system and restart."; exit 1; fi ;;
+build)
+	rm -rf "$work"; cp -r "$here/src" "$work"; export HOME=$work
+	"$work/install.sh" --driver-only $([ ! -e "$here/src/.experimental" ] || echo --experimental) ||
+		{ tail -n 20 "$work"/.build/{source,driver}.log 2>/dev/null || true; exit 1; } ;;
+install)
+	if [ -e "$here/src/.experimental" ]; then d=$work/.build/mt7925; else d=$work/.build/mt-wifi-sdr/build/mt76/mt7921; fi
+	"$here/install-modules" "$d"; rm -rf "$work"
+	echo "The driver is ready for kernel $kver." ;;
+*) echo "usage: rebuild headers | build | install"; exit 2 ;;
+esac

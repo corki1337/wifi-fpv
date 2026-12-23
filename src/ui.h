@@ -169,8 +169,7 @@ static std::string missing_card() {
 	}
 	if (!any) return "";
 	if (mt7925) {
-		utsname u; uname(&u); std::string m = std::string("/usr/local/lib/wifi-fpv/modules/") + u.release + "/mt7925e.ko";
-		return !t && !access(m.c_str(), F_OK) ? "" : "It has a MediaTek MT7925 Wi-Fi card. Support for it is experimental and has to be switched on: see the README.";
+		return !t && !access("/usr/local/lib/wifi-fpv/tools/mt7925-mode", F_OK) ? "" : "It has a MediaTek MT7925 Wi-Fi card. Support for it is experimental and has to be switched on: see the README.";
 	}
 	return (other.empty() ? std::string("It has no built-in Wi-Fi card that this app can use.") : "It has " + other + " Wi-Fi card.") + " Receiving needs a MediaTek MT7922 (also sold as AMD RZ616) or MT7921.";
 }
