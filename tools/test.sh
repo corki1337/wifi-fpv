@@ -13,7 +13,7 @@ import glob, sys
 import numpy as np
 sys.path.insert(0, 'tools'); import testsignal
 want = testsignal.scene() * 255; f = sorted(glob.glob(sys.argv[1] + '/*.ppm')); errs, hue = [], []
-for p in f[-6:]:
+for p in f:
     b = open(p, 'rb').read(); w, h = map(int, b.split(b'\n', 1)[0].split()[1:3]); a = np.frombuffer(b[-w * h * 3:], np.uint8).reshape(h, w, 3).astype(float)
     a = a[np.arange(480) * h // 480]; blk = lambda x: x[16:464, 16:624].reshape(28, 16, 38, 16, 3).mean((1, 3))   # 16x16 averages: noise and edges out, colour in
     errs.append(np.abs(blk(a) - blk(want)).mean()); c = lambda x: x - x.mean(-1, keepdims=True); hue.append((c(blk(a)) * c(blk(want))).sum() / (c(blk(want)) ** 2).sum())
@@ -22,5 +22,6 @@ print(f'{"ok  " if ok else "FAIL"} {sys.argv[2]}: error {np.mean(errs):.1f} (lim
 P
 }
 one ntsc 25 8411 5 60 & a=$!; one pal 25 8412 6 50 --pal & b=$!; one ntsc-weak 1 8413 13 60 & c=$!; one pal-weak 1 8414 13 50 --pal & e=$!; one pal-verynoisy -2 8415 24 50 --pal & g=$!
-for p in $a $b $c $e $g; do wait "$p" || bad=1; done
+one ntsc-cut 25 8416 6 60 --cut 9 & h=$!; one pal-cut 25 8417 7 50 --pal --cut 3.3 & i=$!          # no torn picture after missing samples
+for p in $a $b $c $e $g $h $i; do wait "$p" || bad=1; done
 exit $bad

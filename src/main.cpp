@@ -344,6 +344,30 @@ struct Sync {
 	float mean(size_t a, int n) const { float s = 0; for (int k = 0; k < n; k++) s += v[a + k]; return s / n; }
 	void drop(size_t n) { v.erase(v.begin(), v.begin() + n); vw.erase(vw.begin(), vw.begin() + n); }
 	void reset() { v.clear(); vw.clear(); locked = false; p = 0; st.lock = 0; }
+	// The signal jumped: samples are missing (the card stops for 3 ms when its gain changes), or the camera started over. The levels
+	// and the line length still hold, but not where lines and fields begin. Until the next field the screen keeps what it has.
+	int njump = 0, seen = 0; double at = 0; bool quick = false;
+	void jump() {
+		line = -100; lowrun = 0; since = 201; vmiss = 99; seen = 0; zok = false; Br = Bi = Bp = 0; col = false; quick = !pal; njump++;
+		std::lock_guard<std::mutex> l(scr.m); const int n = act / STRIP + (act % STRIP != 0); scr.seq += (n - scr.seq % n) % n;   // the count stays in step with the fields
+	}
+	void missing() {                               // too noisy to find one sync pulse: start from nothing, that takes 40 lines
+		v.clear(); vw.clear(); if (locked) jump();
+		if (!locked || noise >= .12f * (blank - tip)) { locked = false; p = 0; } else { p = lastb = 100; bad = 3; }
+	}
+	bool find() {                                  // lines without sync where it should be: is it in the same other place three times in a row?
+		const float mid = (tip + blank) / 2; const long b = lround(p); double e = -1;
+		for (long k = b - 45, low = 0; k < b + 1400; k++) {
+			if (v[k] < mid) { low++; continue; }
+			if (low > 70 && low < 125 && k - low > b - 45) { e = k - low - p; break; }
+			low = 0;
+		}
+		if (e < 0) { seen = 0; return false; }
+		double d = e - at; d -= T * std::round(d / T); seen = seen && std::fabs(d) < 6 ? seen + 1 : 1; at = e;
+		if (seen < 3) return false;
+		if (e > T / 2 && p + e - T > 60) e -= T;
+		p += e; bad = 0; jump(); return true;
+	}
 	void acquire() {
 		const int N = 36 * 1290;
 		double c[2]; int lag[2] = {1271, 1280};
@@ -367,6 +391,7 @@ struct Sync {
 		if (!upd) return;
 		float mr = 0, mi = 0; for (int k = 112; k < 157; k++) { mr += vw[b + k] * tc[k]; mi += vw[b + k] * ts[k]; }
 		mr *= 2.f / 45; mi *= 2.f / 45;
+		if (quick) { quick = false; if (mr * mr + mi * mi > .0016f * (blank - tip) * (blank - tip)) { Br = mr; Bi = mi; Bp = mr * mr + mi * mi; } }
 		float e = std::atan2(mi * Br - mr * Bi, mr * Br + mi * Bi); df = std::clamp(df + .002 * e * (Bp > 0 ? 1 : 0), -.15, .15);
 		Br += .08f * (mr - Br); Bi += .08f * (mi - Bi); Bp += .02f * (mr * mr + mi * mi - Bp);
 		float A = std::sqrt(Br * Br + Bi * Bi), coh = A / std::sqrt(Bp + 1e-9f);
@@ -426,6 +451,8 @@ struct Sync {
 			if (hit) { p += .06 * err; T = std::clamp(T + .0004 * err, T0 * .999, T0 * 1.001); }
 		}
 		bad = hit ? std::max(0, bad - 2) : bad + 1;
+		if (!hit && bad > 2 && noise < .12f * amp && find()) return;
+		if (hit) seen = 0;
 		b = std::max(0L, lround(p)); int low = 0; for (int k = 0; k < 1270; k += 5) low += v[b + k] < mid;
 		bool broad = low > 254 * .3; since++;   // .3: every other field starts its pulses half way through a line
 		if (!broad && hit) {
@@ -563,6 +590,7 @@ static int radio(const std::string &file) {
 		setgain(); mt7921_sdr_start x{40, (__u32)(mhz - off)};
 		if (ioctl(fd, MT7921_SDR_START, &x)) { perror("START"); close(fd); return 1; }
 	}
+	__u32 piece = 0; auto broke = [&] { __u32 b; if (!live || ioctl(fd, MT7921_SDR_BREAKS, &b) || b == piece || sim) return false; piece = b; return true; };   // samples missing before the last read
 	int tuned = mhz; auto take = [&](size_t bytes) -> ssize_t {             // never waits longer than 2 s: now and then the card's program hangs, and a plain read() would wait for ever
 		if (sim) return air.take(buf.data(), tuned, g);
 		if (live) { pollfd p{fd, POLLIN, 0}; for (int k = 0; poll(&p, 1, 100) <= 0; k++) { if (quit || halt) { errno = EINTR; return -1; } if (k >= 20) { dead = true; errno = ETIMEDOUT; return -1; } } }
@@ -600,7 +628,7 @@ static int radio(const std::string &file) {
 		if (scan_stop.exchange(false)) { mhz = want_mhz; } else { mhz = l.empty() ? back : l[0].mhz; scan_found = l.empty() ? 0 : mhz; want_mhz = mhz; }
 		show(l); st.mhz = mhz; g = 3; if (!dead) go(mhz); scan_pct = -1;
 	};
-	double tgain = now(), pk = 0, busy = 0, tl = now(), next = now(); int full = 0, npk = 0, lowp = 0;
+	double tgain = now(), pk = 0, busy = 0, tl = now(), next = now(); int full = 0, npk = 0, lowp = 0, nmiss = 0;
 	while (!quit && !halt && !dead) {
 		if (live && want_mhz != mhz) {
 			mhz = want_mhz; g = 3; if (!go(mhz)) break;
@@ -613,6 +641,7 @@ static int radio(const std::string &file) {
 		if (!live) { next += n / (160e6 * nant); double w = next - now(); if (w > 0) usleep(w * 1e6); }
 		full = n == (ssize_t)CHUNK ? full + 1 : 0;
 		if (full > 6) { st.skipped++; full = 0; while (take(CHUNK) == (ssize_t)CHUNK) {} s.reset(); continue; }   // catch up
+		if (broke() && s.locked) { s.missing(); nmiss++; }
 		double a = now(); arrive = a; d.run(buf.data(), n / 4, s.v, s.vw); s.feed();
 		d.narrow = !autobw || !s.locked ? false : d.narrow ? st.snr < 30 : st.snr < 26; st.narrow = d.narrow; busy += now() - a;
 		pk += d.peak; npk++;
@@ -624,6 +653,7 @@ static int radio(const std::string &file) {
 			else if (live && !fixed && lowp > 2 && g > 0) { g--; lowp = 0; setgain(); }
 		}
 		if (want_rec.exchange(false)) rec.toggle(scr.h);
+		if (t - tl > 1 && s.njump) { printf("picture: the signal jumped %d times, %d of them samples missing from the card\n", s.njump, nmiss); fflush(stdout); s.njump = nmiss = 0; }
 		if (t - tl > 1) { st.load = busy / (t - tl); busy = 0; tl = t; }
 	}
 	if (live && !dead) ioctl(fd, MT7921_SDR_STOP);

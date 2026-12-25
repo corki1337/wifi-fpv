@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Make a synthetic analog FPV signal (NTSC or PAL in colour, FM, 40 MS/s), to try the app without a card or a drone.
 
-    tools/testsignal.py test.bin [--pal] [--snr 20] [--move]      then      ./wifi-fpv --file test.bin --ant 1 --start
+    tools/testsignal.py test.bin [--pal] [--snr 20] [--move] [--cut 3]      then      ./wifi-fpv --file test.bin --ant 1 --start
 
 --snr is the signal to noise ratio in dB over the whole 40 MHz. The file is about 30 MB (0.2 s) and plays in a loop.
 --move swings the scene from side to side, up to 21 pixels from one field to the next.
+--cut leaves out that many milliseconds in the middle, as when the card stops for a moment.
 """
 import argparse
 import numpy as np
@@ -69,12 +70,12 @@ def composite(pal, move=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('out'); ap.add_argument('--pal', action='store_true'); ap.add_argument('--snr', type=float, default=25); ap.add_argument('--move', action='store_true'); a = ap.parse_args()
+    ap.add_argument('out'); ap.add_argument('--pal', action='store_true'); ap.add_argument('--snr', type=float, default=25); ap.add_argument('--move', action='store_true'); ap.add_argument('--cut', type=float, default=0); a = ap.parse_args()
     dev = (composite(a.pal, a.move) - 30) * 5e6 / 140                      # 5 MHz from sync to white
     ph = np.cumsum(dev) * 2 * np.pi / FS; ph -= np.linspace(0, ph[-1] % (2 * np.pi), ph.size)   # no click at the loop
     rng = np.random.default_rng(1); s = 10 ** (-a.snr / 20) / np.sqrt(2)
     iq = [np.clip((g(ph) + s * rng.standard_normal(ph.size)) * 2400, -8191, 8191).astype(np.int32) & 0x3ffc for g in (np.cos, np.sin)]
-    (iq[0] << 16 | iq[1]).astype('<u4').tofile(a.out)
+    iq = (iq[0] << 16 | iq[1]).astype('<u4'); m = int(iq.size * .47); np.concatenate([iq[:m], iq[m + int(a.cut * 40000):]]).tofile(a.out)
 
 
 if __name__ == '__main__':
