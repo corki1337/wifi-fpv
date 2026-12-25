@@ -49,9 +49,9 @@ diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/mcu.c b/drivers/net/wirele
 +	if (mt7921_sdr && mt7921_sdr_rx(skb))
 +		return;
 +
- 	if (skb_linearize(skb))
+ 	if (skb_linearize(skb)) {
+ 		dev_kfree_skb(skb);
  		return;
- 
 diff -urN a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h	2026-12-22 10:58:27.820267739 +0100
 +++ b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h	2026-12-22 10:58:27.831267729 +0100

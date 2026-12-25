@@ -31,7 +31,7 @@ if [ -n "$exp" ]; then
 	[ -n "$new" ] || [ -n "$only" ] || die "--experimental is for the MediaTek MT7925 (AMD RZ717), and there is none here."
 	[ -z "$new" ] || card="MT7925 (experimental)"
 	say "EXPERIMENTAL: the driver for the MT7925 has never run on a card. It may show nothing, or freeze the computer until you
-restart it. Save your work before you press Start. Nothing is written to the card itself."
+restart it. Save your work before you start receiving. Nothing is written to the card itself."
 	if [ -z "$only" ]; then read -r -p "Go on? [y/N] " a; [[ $a == [yY]* ]] || exit 1; fi
 elif [ -z "$card" ] && [ -n "$new" ] && [ -z "$only" ]; then
 	die "this computer has a MediaTek MT7925. Support for it is experimental and has never run on a card. To try it: ./install.sh --experimental"
@@ -104,6 +104,8 @@ else
 	if [ -z "$exp" ]; then
 		[ -d "$sdr/.git" ] || git clone --quiet https://github.com/snokvist/mt-wifi-sdr "$sdr"
 		git -C "$sdr" -c advice.detachedHead=false checkout --quiet "$rev"
+		git -C "$sdr" checkout --quiet "$rev" -- driver firmware	# without our changes from an earlier run
+		patch -d "$sdr" -p1 -F0 --quiet < patches/mt-wifi-sdr-timer.patch || die "the timer fix does not fit the driver."
 		[ -x "$sdr/.toolchain/nds32/bin/nds32le-elf-as" ] || { bash "$sdr/tools/nds32-binutils.sh" > "$work/toolchain.log" 2>&1 || die "building the assembler failed, see $work/toolchain.log"; rm -rf "$sdr"/.toolchain/binutils-*; }
 	fi
 	rm -rf "$work/linux"; : > "$work/source.log"
@@ -119,9 +121,9 @@ else
 	if [ -n "$exp" ]; then
 		mt7925/build.sh "$work/linux/$mt76" "/lib/modules/$kver/build" "$work/mt7925" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
 	else
-		# the 7.0 patch expects a fix that older kernels don't have yet: add it where it is missing
+		# the 6.8 and 7.0 patches expect a fix that older kernels don't have yet: add it where it is missing
 		fix=$here/patches/mt76-free-skb.patch
-		if [ "$patch" = "$sdr/driver/mt76-sdr-ubuntu-7.0.patch" ] && patch -d "$work/linux" -p1 -N -F0 --dry-run --quiet < "$fix" > /dev/null 2>&1; then patch="$fix $patch"; fi
+		if [[ $patch == *-ubuntu-[67].[08].patch ]] && patch -d "$work/linux" -p1 -N -F0 --dry-run --quiet < "$fix" > /dev/null 2>&1; then patch="$fix $patch"; fi
 		NDS32_CROSS=$sdr/.toolchain/nds32/bin/nds32le-elf- MT76_PATCH=$patch KMAKE_ARGS="CONFIG_DEBUG_INFO_BTF_MODULES=" \
 			bash "$sdr/tools/build.sh" "$work/linux/$mt76" "/lib/modules/$kver/build" > "$work/driver.log" 2>&1 || die "building the driver failed, see $work/driver.log"
 	fi
