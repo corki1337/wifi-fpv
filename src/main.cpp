@@ -3,6 +3,7 @@
 #include <dirent.h>
 #include <SDL2/SDL.h>
 #include <algorithm>
+#include <array>
 #include <arpa/inet.h>
 #include <atomic>
 #include <chrono>
@@ -23,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <netinet/tcp.h>
+#include <sstream>
 #include <string>
 #include <sys/ioctl.h>
 #include <errno.h>
@@ -41,12 +43,16 @@ static constexpr size_t CHUNK = 1 << 20;        // bytes per read
 
 static std::atomic<bool> quit{false}, halt{false};   // quit: the whole program, halt: only the receiver
 static bool mhz_given = false;
-static const int SCANCH[] = {5645, 5658, 5665, 5685, 5695, 5705, 5725, 5733, 5740, 5745, 5752, 5760, 5769, 5780, 5785, 5790, 5800, 5806, 5820, 5828, 5840, 5847, 5860, 5865, 5880, 5885, 5905, 5917, 5925, 5945};
+static const int SCANCH[] = {5645, 5658, 5665, 5685, 5695, 5705, 5725, 5732, 5740, 5745, 5752, 5760, 5769, 5780, 5785, 5790, 5800, 5806, 5820, 5828, 5840, 5843, 5847, 5860, 5865, 5880, 5885, 5905, 5917, 5925, 5945};
 static constexpr int NSCAN = sizeof SCANCH / sizeof *SCANCH;
 static std::atomic<float> scan_pow[NSCAN];       // dB, what the last search heard; -200: nothing yet
 static std::atomic<int> want_mhz{5917};
 static std::atomic<bool> deemph{false}, colour{true}, denoise{true}, autobw{true};
-static int nant = 2;
+// What the window does with the picture; the presets (Low delay, Spectate) set these together, see ui.h
+static std::atomic<bool> wholepic{false}, smoothmotion{false}, vivid{false}, sharpen{false};   // wholepic: show finished pictures, not lines as they arrive
+static std::atomic<float> vividness{1}, sharpness{1}, brightness{0};      // how strong, by the sliders: 1 as designed; brightness -1..1
+static std::atomic<bool> ai_on{false};           // the neural network cleans the picture
+static int nant = 2; static std::string ai_size = "auto"; static float testhz = 0;       // testhz: pretend the monitor is this fast
 // The card notches out the middle of its band (DC), and an FM carrier keeps crossing it: tune beside the channel and shift back digitally
 static int off = 9;                             // MHz
 static struct Stat { std::atomic<double> fps{0}, peak{0}, load{0}; std::atomic<double> snr{0}, ant{0}; std::atomic<int> col{0}, narrow{0}; std::atomic<int> lock{0}, mhz{0}, gain{0}, lines{262}; std::atomic<uint64_t> skipped{0}; } st;
@@ -57,35 +63,43 @@ static std::mutex fm; static std::condition_variable fc; static std::shared_ptr<
 // The screen: full height (both fields), filled in strips as lines arrive
 static constexpr int STRIP = 40;                // for the delay meter and test dumps
 static int DS = 8;                              // lines per window update (8 = 0.5 ms)
-static struct Screen { std::mutex m; std::condition_variable c; std::vector<uint32_t> px = std::vector<uint32_t>(W * 576, 0xff000000u); int h = 480; uint64_t seq = 0, draw = 0; double t = 0; } scr;
+static struct Screen { std::mutex m; std::condition_variable c; std::vector<uint32_t> px = std::vector<uint32_t>(W * 576, 0xff000000u), whole = px; bool held = false, shift = false; uint64_t fields = 0; int h = 480; uint64_t seq = 0, draw = 0; double t = 0; } scr;   // whole: the last finished field, shown instead (held) when only whole pictures are wanted
 static std::atomic<double> arrive{0}, swms{0};   // when the last samples came; delay added by this program
 static std::atomic<int> viewers{0};
 
-// Delay meter: the window flashes, the drone's camera watches it, and we look for the change in the received picture
+// Delay meter: the window flashes, the drone's camera watches it, and we look for the change in the picture the window would show.
+// Both times are taken when the monitor gets them, so everything in between counts, the wait for the monitor too.
 struct Sample { double t; int strip; float y; };
 static struct Lat { std::mutex m; std::atomic<bool> on{false}; std::vector<double> flips; std::vector<Sample> s; } lat;
 
-// median delay in ms and how many flashes were seen; flips alternate between white and black
-static double lat_min = 0;                       // fastest reaction (10th percentile)
+// typical delay in ms, over the whole height of the picture, and how many flashes were seen; flips alternate between white and black
+static double lat_min = 0, lat_rise = 0;         // fastest reaction (10th percentile); how long the picture is between dark and bright
 static std::pair<double, int> latency(const std::vector<double> &fl, const std::vector<Sample> &s) {
-	std::pair<double, int> best{0, 0}; float bc = 0;
+	std::vector<Sample> by[36]; for (auto &x : s) if (x.strip >= 0 && x.strip < 36) by[x.strip].push_back(x);
+	std::vector<double> d[36], all; float contrast[36] = {}, best = 0; int n = 0;
 	for (int k = 0; k < 36; k++) {
-		std::vector<double> d; float contrast = 0; int nc = 0;
+		int nc = 0; auto from = [&](double t) { return std::upper_bound(by[k].begin(), by[k].end(), t, [](double a, const Sample &x) { return a < x.t; }); };
+		auto level = [&](double t, float &m) { float q = 0; int c = 0; for (auto i = from(t - .1), e = from(t); i < e; i++) { q += i->y; c++; } m = c ? q / c : 0; return c > 0; };
 		for (size_t f = 1; f + 1 < fl.size(); f++) {
-			float a = 0, b = 0; int na = 0, nb = 0;    // level just before a flash, and at its end
-			for (auto &x : s) if (x.strip == k) {
-				if (x.t > fl[f] - .1 && x.t <= fl[f]) { a += x.y; na++; }
-				if (x.t > fl[f + 1] - .1 && x.t <= fl[f + 1]) { b += x.y; nb++; }
-			}
-			if (!na || !nb) continue;
-			a /= na; b /= nb; contrast += std::fabs(b - a); nc++;
-			if (std::fabs(b - a) < 12) continue;
-			for (auto &x : s) if (x.strip == k && x.t > fl[f] && (x.y - a) / (b - a) > .5f) { d.push_back((x.t - fl[f]) * 1e3); break; }
+			float a, b; if (!level(fl[f], a) || !level(fl[f + 1], b)) continue;        // just before a flash, and at its end
+			contrast[k] += std::fabs(b - a); nc++; if (std::fabs(b - a) < 12) continue;
+			for (auto i = from(fl[f]); i != by[k].end(); i++) if ((i->y - a) / (b - a) > .5f) { d[k].push_back((i->t - fl[f]) * 1e3); break; }
 		}
-		if (nc) contrast /= nc;
-		if (d.size() >= 5 && contrast > bc) { bc = contrast; std::sort(d.begin(), d.end()); best = {d[d.size() / 2], (int)d.size()}; lat_min = d[d.size() / 10]; }
+		if (nc) contrast[k] /= nc;
+		if (d[k].size() >= 5) best = std::max(best, contrast[k]);
 	}
-	return best;
+	for (int k = 0; k < 36; k++) if (d[k].size() >= 5 && contrast[k] > .6f * best) { all.insert(all.end(), d[k].begin(), d[k].end()); n = std::max<int>(n, d[k].size()); }   // where the camera saw the window well
+	if (all.empty()) return {0, 0};
+	std::sort(all.begin(), all.end()); size_t cut = all.size() / 10; lat_min = all[cut]; double sum = 0; for (size_t k = cut; k < all.size() - cut; k++) sum += all[k];
+	double mid = 0; int nm = 0;                            // how long the picture is between dark and bright: the camera's exposure, for the most part
+	for (int k = 0; k < 36; k++) if (d[k].size() >= 5 && contrast[k] > .6f * best) for (size_t f = 1; f + 1 < fl.size(); f++) {
+		auto at = [&](double t) { return std::upper_bound(by[k].begin(), by[k].end(), t, [](double a, const Sample &x) { return a < x.t; }); };
+		float a = 0, b = 0; int na = 0, nb = 0; for (auto i = at(fl[f] - .1), e = at(fl[f]); i < e; i++) { a += i->y; na++; } for (auto i = at(fl[f + 1] - .1), e = at(fl[f + 1]); i < e; i++) { b += i->y; nb++; }
+		if (!na || !nb || std::fabs(b / nb - a / na) < 12) continue;
+		a /= na; b /= nb; nm++; for (auto i = at(fl[f]); i != by[k].end() && i + 1 != by[k].end() && i->t < fl[f] + .2; i++) if (float q = (i->y - a) / (b - a); q > .1f && q < .9f) mid += (i + 1)->t - i->t;
+	}
+	lat_rise = nm ? mid / nm / .8 * 1e3 : 0;
+	return {sum / (all.size() - 2 * cut), n};             // the mean without the extremes: with vsync the values come in steps, and a median would jump
 }
 
 static std::string recdir;
@@ -158,6 +172,30 @@ static std::string snapshot() {                  // the picture on screen, as a 
 }
 static std::atomic<bool> want_rec{false}, want_scan{false};
 static std::atomic<int> scan_pct{-1}, scan_found{0};   // -1: not searching; channel found, or 0
+static std::atomic<bool> scan_stop{false};       // somebody has chosen already
+
+// Who is on air: what the last search heard, one entry for each transmitter
+struct Heard { int mhz = 0; double pw = 0, o = 0; float snr = 0; std::shared_ptr<std::vector<uint32_t>> px; int h = 480; };   // power, how far off its middle (MHz), a picture from it
+static struct { std::mutex m; std::vector<Heard> list; std::atomic<int> ver{0}; } onair;
+static float alike(const Heard &a, const Heard &b) {                       // do two pictures show the same? 1: yes. By brightness, on a grid of 16 x 12
+	if (!a.px || !b.px) return 0;
+	double s[5] = {}; for (int j = 0; j < 12; j++) for (int i = 0; i < 16; i++) {
+		double v[2]; for (int k = 0; k < 2; k++) { const Heard &q = k ? b : a; long n = 0; for (int y = 0; y < 20; y += 2) for (int x = 0; x < 40; x += 4) n += (*q.px)[(j * q.h / 12 + y) * W + i * (W / 16) + x] >> 8 & 255; v[k] = n / 100.; }
+		s[0] += v[0]; s[1] += v[1]; s[2] += v[0] * v[0]; s[3] += v[1] * v[1]; s[4] += v[0] * v[1]; }
+	const double n = 192, c = s[4] / n - s[0] * s[1] / n / n, d = (s[2] / n - s[0] * s[0] / n / n) * (s[3] / n - s[1] * s[1] / n / n); return d > 1 ? c / std::sqrt(d) : 0;
+}
+// A strong transmitter is heard on the channels around its own too, and, folded over by the card, 40 MHz away. Keeps one of each
+static std::vector<Heard> tell_apart(std::vector<Heard> c) {
+	std::vector<Heard> out;
+	while (!c.empty()) {
+		Heard top = *std::max_element(c.begin(), c.end(), [](auto &a, auto &b) { return a.pw < b.pw; }), best = top;
+		for (auto &k : c) if (std::abs(k.mhz - top.mhz) < 28 && k.pw > top.pw / 2 && k.o < best.o) best = k;       // about as strong: the one with the picture in the middle
+		c.erase(std::remove_if(c.begin(), c.end(), [&](auto &k) {
+			int d = std::abs(k.mhz - best.mhz); return d < 28 || std::abs(k.mhz - top.mhz) < 28 || (d >= 34 && d <= 46 && (k.pw < top.pw / 300 || (k.pw < top.pw / 10 && (k.o > 1 || alike(k, best) > .9f)))); }), c.end());
+		if (out.empty() || best.snr >= 7) out.push_back(best);           // beside a good one, a few lines in the snow are more likely its echo
+	}
+	return out;
+}
 static std::atomic<double> remote_ms{0};         // phone: from sending a field to hearing that it is drawn
 
 static void lowpass(float *h, int n, double cut) {   // Blackman window, cut relative to fs
@@ -271,13 +309,23 @@ static std::vector<uint8_t> encode(const uint32_t *px, int h, int quality) {
 	jpeg_finish_compress(&c); jpeg_destroy_compress(&c);
 	std::vector<uint8_t> o(buf, buf + len); free(buf); return o;
 }
+static std::atomic<uint64_t> cur_id{0};
+static std::atomic<int> jpgq{80};                 // picture quality for the phone: lower while its network can't keep up
 static void publish(const std::vector<uint32_t> &g, int h) {
-	auto f = std::make_shared<Frame>(); f->jpg = encode(g.data(), h, 80);
-	{ std::lock_guard<std::mutex> l(fm); f->id = cur ? cur->id + 1 : 1; cur = f; }
+	auto f = std::make_shared<Frame>(); f->jpg = encode(g.data(), h, jpgq);
+	{ std::lock_guard<std::mutex> l(fm); f->id = cur ? cur->id + 1 : 1; cur = f; cur_id = f->id; }
 	fc.notify_all();
 }
-
 static inline uint32_t half(uint32_t a, uint32_t b) { return (a & b) + (((a ^ b) & 0xfefefeu) >> 1); }
+static void publish_field(const uint32_t *rgb, int act, bool shift) {
+	std::vector<uint32_t> g(W * act);
+	for (int r = 0; r < act; r++) {
+		int r2 = std::clamp(shift ? r - 1 : r + 1, 0, act - 1);
+		for (int x = 0; x < W; x++) { uint32_t a = rgb[r * W + x]; g[r * W + x] = half(a, half(a, rgb[r2 * W + x])); }
+	}
+	publish(g, act);
+}
+
 
 struct Sync {
 	std::vector<float> v, vw; double p = 0, T = 1271.1, T0 = 1271.1; float tip = 0, blank = 0, noise = 0;
@@ -348,7 +396,7 @@ struct Sync {
 		} else { zok = false; for (int x = 0; x < W; x++) U[x] = V[x] = 0; }
 		for (int x = 0; x < W; x++) { double t = p - b + (10.2e-6 + x * 51.5e-6 / W) * FS; int i = int(t); float f = t - i; Y[x] = (src[i] * (1 - f) + src[i + 1] * f - blank) * k255; }
 		float sg = noise * k255; float *oy = &old[shift][line * W * 3], *ou = oy + W, *ov = ou + W;
-		if (denoise && sg > 5) {                     // weak signal: average over time where nothing moves
+		if (denoise && !ai_on && sg > 5) {                     // weak signal: average over time where nothing moves
 			float d[W]; for (int x = 0; x < W; x++) d[x] = Y[x] - oy[x];
 			for (int x = 0; x < W; x++) {
 				float e = 0; for (int j = -4; j <= 4; j++) e += d[std::clamp(x + j, 0, W - 1)];
@@ -383,7 +431,7 @@ struct Sync {
 		if (!broad && hit) {
 			float m = mean(b + 25, 50), q = 0; for (int k = 0; k < 50; k++) q += (v[b + 25 + k] - m) * (v[b + 25 + k] - m);
 			tip += .03f * (m - tip); blank += .03f * (mean(b + 128, 40) - blank); noise += .02f * (std::sqrt(q / 49) - noise);
-			st.snr = 20 * std::log10(2.5 * (blank - tip) / (noise + 1e-4));
+			st.snr = 20 * std::log10(2.5 * std::max(blank - tip, 1e-3f) / (noise + 1e-4));   // in pure noise the tip can end up above: never the logarithm of nothing
 		}
 		burst(b, hit && !broad && line >= -9 && line < act);
 		lowrun = broad ? lowrun + 1 : 0; if (lowrun == 1) firstlow = low;
@@ -393,30 +441,22 @@ struct Sync {
 		} else if (vmiss <= 8 && since == ex + 5) { line = pal ? -15 : -11; since = 5; shift = !shift; vmiss++; }   // lost in noise: keep counting
 		else if (line > -100) line++;
 		if (line >= 0 && line < act) {
-			render(b); const uint32_t *o = &rgb[line * W];
+			render(b); const uint32_t *o = &rgb[line * W]; bool show, sm = wholepic;
 			{
 				std::lock_guard<std::mutex> l(scr.m); scr.h = 2 * act; int y = 2 * line + shift;
 				std::memcpy(&scr.px[y * W], o, W * 4);
 				if (y) for (int x = 0; x < W; x++) scr.px[(y - 1) * W + x] = line ? half(o[x], o[x - W]) : o[x];
 				if (line % STRIP == STRIP - 1 || line == act - 1) scr.seq++;
-				if (line % DS == DS - 1) { scr.draw++; scr.t = arrive - (v.size() - p) / FS; }
+				show = sm ? line == act - 1 : line % DS == DS - 1;
+				if (show) { scr.held = sm; scr.shift = shift; if (sm) { scr.whole = scr.px; scr.fields++; } scr.draw++; scr.t = arrive - (v.size() - p) / FS; }
 			}
-			if (line % DS == DS - 1) scr.c.notify_all();
-			if (lat.on && line % 8 == 7) {
-				float a = 0; for (int r = 0; r < 8; r++) for (int x = W / 4; x < W * 3 / 4; x += 4) a += pic[(line - r) * W + x];
-				std::lock_guard<std::mutex> l(lat.m); lat.s.push_back({now(), line / 8, a / (8 * W / 8)});
-			}
+			if (show) scr.c.notify_all();
 			if (line % STRIP == STRIP - 1) {
 				scr.c.notify_all();
 			}
 			if (line == act - 1) {
 				if (viewers) {                          // browser: fields nudged a quarter line each way to line them up
-					std::vector<uint32_t> g(W * act);
-					for (int r = 0; r < act; r++) {
-						int r2 = std::clamp(shift ? r - 1 : r + 1, 0, act - 1);
-						for (int x = 0; x < W; x++) { uint32_t a = rgb[r * W + x]; g[r * W + x] = half(a, half(a, rgb[r2 * W + x])); }
-					}
-					publish(g, act);
+					publish_field(rgb.data(), act, shift);
 				}
 				if (rec.on) rec.push(scr.px.data(), 2 * act);     // only this thread writes here
 				nfields++; line = -100;
@@ -443,54 +483,136 @@ static const int GAINS[][3] = {{4, 8, 12}, {4, 4, 12}, {3, 4, 12}, {2, 4, 6}, {1
 static constexpr int NG = 9;
 
 static bool fileoff = false;                    // the recording has the offset too
+// A goggle's DVR file (720x480, one field per frame, stretched to full height) instead of a card: gives back the fields and shows them in time
+static std::string play; static double play_from = 0; static std::atomic<int> want_seek{0}; static std::atomic<bool> split{false};
+static int playback() {
+	std::string q = "'"; for (char c : play) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
+	q += "'"; double at = play_from; const int H = 480; std::vector<uint32_t> f(W * H), px(W * H), old(W * H); std::vector<uint8_t> y(W * 240), y0(W * 240); double score = 0; float snr = 30;
+	while (!quit && !halt) {
+		char ss[40]; snprintf(ss, sizeof ss, " -ss %.2f -i ", std::max(0., at)); FILE *p = popen(("'" + Rec::ffmpeg() + "' -nostdin -loglevel error" + ss + q + " -an -vf crop=iw*0.967:ih,scale=640:480:flags=bicubic -pix_fmt bgra -f rawvideo -").c_str(), "r"); if (!p) return 1;
+		uint64_t n = 0; double t0 = now(), tl = t0; int cnt = 0;
+		while (!quit && !halt && !want_seek && fread(f.data(), 4, f.size(), p) == f.size()) {
+			for (int l = 0; l < 240; l++) for (int x = 0; x < W; x++) { uint32_t c = half(f[2 * l * W + x], f[(2 * l + 1) * W + x]) | 0xff000000u; old[l * W + x] = c; y[l * W + x] = (77 * (c >> 16 & 255) + 150 * (c >> 8 & 255) + 29 * (c & 255)) >> 8; }
+			// which fields carry the odd lines? they look half a line higher: compare with the field before, moved half a line up and down
+			if (n) { long up = 0, dn = 0; for (int l = 20; l < 220; l += 3) for (int x = 40; x < 600; x += 3) { int a = 2 * y[l * W + x], b = y0[l * W + x]; up += std::abs(a - b - y0[(l + 1) * W + x]); dn += std::abs(a - b - y0[(l - 1) * W + x]); } score = .97 * score + (n & 1 ? 1 : -1) * double(up - dn) / (up + dn + 1); }
+			bool inter = std::fabs(score) > .15, shift = inter && ((n & 1) != (score > 0));
+			std::swap(y, y0);
+			// noise: the quietest fifth of the blocks
+			if (n % 6 == 0) { std::vector<float> e; for (int l = 8; l < 232; l += 8) for (int b = 16; b < 608; b += 16) { float s = 0; for (int j = 0; j < 8; j += 2) for (int x = 0; x < 16; x++) { const uint8_t *z = &y0[(l + j) * W + b + x]; float d = z[-4] - 2 * z[0] + z[4]; s += d * d; } e.push_back(s / 64 / 6); } std::nth_element(e.begin(), e.begin() + e.size() / 5, e.end()); snr += .2f * (std::clamp(20 * std::log10(255 / std::sqrt(e[e.size() / 5] + .3f)), 8.f, 40.f) - snr); }
+			for (int l = 0; l < 240; l++) { int r = 2 * l + shift; std::copy_n(&old[l * W], W, &px[r * W]); if (r) for (int x = 0; x < W; x++) px[(r - 1) * W + x] = l ? half(old[l * W + x], old[(l - 1) * W + x]) | 0xff000000u : old[x]; }
+			double w = t0 + n / 60. - now(); if (w > 0) usleep(w * 1e6); else if (w < -.5) t0 = now() - n / 60.;
+			{ std::lock_guard<std::mutex> l(scr.m); scr.h = H; scr.px.resize(W * 576); std::copy(px.begin(), px.end(), scr.px.begin()); scr.held = wholepic; scr.shift = shift; if (scr.held) { scr.whole = scr.px; scr.fields++; } scr.seq++; scr.draw++; scr.t = now(); }
+			scr.c.notify_all(); if (viewers) publish_field(old.data(), 240, shift); st.lock = 1; st.col = 1; st.snr = snr; st.lines = 262; n++; cnt++; if (now() - tl > 1) { st.fps = cnt / (now() - tl); if (getenv("PLAYLOG")) printf("%.0f s: noise %.0f dB, field order %.2f, %.1f fields/s\n", at + n / 60., snr, score, (double)st.fps); tl = now(); cnt = 0; }
+		}
+		pclose(p); at += n / 60.; if (int s = want_seek.exchange(0)) at = std::max(0., at + s); else break;
+		score = 0;
+	}
+	return 0;
+}
+
+// For testing the delay meter: a made-up picture that shows this window's flashes, echo_ms later, by a camera that exposes for echo_exp ms
+static double echo_ms = 0, echo_exp = 0; static bool want_nice = false;
+static int echo() {
+	const double field = 1001 / 60000., row = field / 262.5; double t0 = now(); std::vector<uint32_t> px(W * 480, 0xff000000u);
+	for (uint64_t n = 0; !quit && !halt; n++) for (int l = 0; l < 240; l += 8) {
+		double due = t0 + n * field + (l + 8) * row, w = due - now(); if (w > 0) usleep(w * 1e6); else if (w < -.5) t0 = now() - n * field;
+		int c = 0; double part = 1; { std::lock_guard<std::mutex> g(lat.m); for (double f : lat.flips) c += f < due - echo_ms / 1e3; for (double f : lat.flips) if (double a = (due - echo_ms / 1e3 - f) / (echo_exp / 1e3 + 1e-9); a > 0 && a < 1) part = a; } bool shift = n & 1, last = l + 8 >= 240, show;
+		for (int k = l; k < l + 8; k++) for (int y = std::max(0, 2 * k + shift - 1); y <= 2 * k + shift; y++) for (int x = 0; x < W; x++) { int v = 50 + 140 * (c & 1 ? part : c ? 1 - part : 0) + ((x / 32 + y / 32) & 1) * 14 + rand() % 7; px[y * W + x] = 0xff000000u | v << 16 | v << 8 | v; }
+		{ std::lock_guard<std::mutex> g(scr.m); scr.h = 480; int a = std::max(0, 2 * l + shift - 1), b = 2 * (l + 7) + shift + 1; std::copy(&px[a * W], &px[0] + b * W, &scr.px[a * W]); show = !wholepic || last; if (show) { scr.held = wholepic; scr.shift = shift; if (scr.held) { scr.whole = scr.px; scr.fields++; } scr.seq++; scr.draw++; scr.t = now(); } }
+		if (show) scr.c.notify_all();
+		st.lock = 1; st.snr = 30; st.lines = 262;
+	}
+	return 0;
+}
+
+// For testing the search: a made-up band. WIFI_FPV_AIR=5917:a.bin:0,5800:b.bin:-30 (MHz, a file from tools/testsignal.py, dB).
+// Like the card: 40 MHz around the tuned channel, what lies outside folded over and 30 dB weaker, the sensitivity in steps
+struct Air {
+	struct Tx { int mhz; float amp; std::vector<uint32_t> iq; }; std::vector<Tx> tx; std::vector<float> noise; size_t at = 0; double next = 0;
+	Air() {
+		const char *e = getenv("WIFI_FPV_AIR"); if (!e) return;
+		std::istringstream l(e); std::string s; while (std::getline(l, s, ',')) { size_t a = s.find(':'), b = s.rfind(':'); if (a == b) continue; std::ifstream f(s.substr(a + 1, b - a - 1), std::ios::binary); std::string d(std::istreambuf_iterator<char>(f), {}); Tx t{atoi(s.c_str()), std::pow(10.f, (float)atof(s.c_str() + b + 1) / 20), {}}; t.iq.resize(d.size() / 160 * 40); memcpy(t.iq.data(), d.data(), t.iq.size() * 4); if (!t.iq.empty()) tx.push_back(std::move(t)); }
+		noise.resize(1 << 18); for (auto &x : noise) x = (rand() + rand() + rand() - 1.5f * RAND_MAX) / RAND_MAX * 2;
+	}
+	ssize_t take(uint32_t *o, int mhz, int g) {                         // 1.6 ms of it
+		const int N = 65520; static std::vector<float> I(N), Q(N); const float gain = std::pow(10.f, -g * 5.2f / 20), hiss = 6 + 40 * gain; size_t r = rand() % (noise.size() - 2 * N);
+		for (int k = 0; k < N; k++) { I[k] = noise[r + k] * hiss; Q[k] = noise[r + N + k] * hiss; }
+		for (auto &t : tx) {
+			int f = t.mhz - (mhz - off); if (std::abs(f) > 60) continue;
+			float c[40], s[40], a = t.amp * gain * (std::abs(f) > 20 ? .03f : 1) * 2.5f; for (int k = 0; k < 40; k++) { c[k] = a * std::cos(2 * M_PI * f * k / 40); s[k] = a * std::sin(2 * M_PI * f * k / 40); }
+			size_t p = at % t.iq.size(); for (int k = 0; k < N; k++) { uint32_t w = t.iq[p]; if (++p == t.iq.size()) p = 0; float x = int32_t(w << 2) >> 18, y = int32_t(w << 18) >> 18; int z = (at + k) % 40; I[k] += x * c[z] - y * s[z]; Q[k] += x * s[z] + y * c[z]; }
+		}
+		for (int k = 0; k < N; k++) o[k] = (uint32_t(int(std::clamp(I[k], -8191.f, 8191.f))) & 0x3fff) << 16 | (uint32_t(int(std::clamp(Q[k], -8191.f, 8191.f))) & 0x3fff);
+		at += N; next = std::max(next, now() - .05) + N / FS; double w = next - now(); if (w > 0) usleep(w * 1e6); return N * 4;
+	}
+};
+
 static int radio(const std::string &file) {
+	if (!play.empty()) return playback();
+	if (echo_ms > 0) return echo();
 	if (!file.empty() && !fileoff) off = 0;
 	if (!file.empty()) want_scan = false;
-	Demod d; Sync s; std::vector<uint32_t> buf(CHUNK / 4); int fd, g = 3; bool live = file.empty(), fixed = false;    // fixed: a card whose sensitivity we can't set (MT7925)
-	fd = open(live ? "/dev/mt7921_sdr" : file.c_str(), O_RDONLY);
+	static Air air; const bool sim = !air.tx.empty() && file.empty(); if (sim) nant = 1;
+	Demod d; Sync s; std::vector<uint32_t> buf(CHUNK / 4); int fd, g = 3, sent = -1; bool live = file.empty(), fixed = false, dead = false;    // fixed: a card whose sensitivity we can't set (MT7925)
+	fd = open(sim ? "/dev/null" : live ? "/dev/mt7921_sdr" : file.c_str(), O_RDONLY); auto ioctl = [sim](int f, unsigned long q, auto... a) { return sim ? 0 : ::ioctl(f, q, a...); };
 	if (fd < 0) { perror(live ? "/dev/mt7921_sdr" : file.c_str()); return 1; }
-	auto setgain = [&] { if (fixed) return; mt7921_sdr_gain x{1, (__u32)GAINS[g][0], (__u32)GAINS[g][1], GAINS[g][2]}; if (ioctl(fd, MT7921_SDR_GAIN, &x)) { if (errno == EOPNOTSUPP) fixed = true; else perror("GAIN"); } st.gain = g; };
+	auto setgain = [&] { if (fixed || g == sent) return; mt7921_sdr_gain x{1, (__u32)GAINS[g][0], (__u32)GAINS[g][1], GAINS[g][2]}; if (ioctl(fd, MT7921_SDR_GAIN, &x)) { if (errno == EOPNOTSUPP) fixed = true; else perror("GAIN"); } else sent = g; st.gain = g; };
 	int mhz = want_mhz; st.mhz = mhz;
 	if (live) {
 		__u32 ch = nant == 2 ? 2 : 0; if (ioctl(fd, MT7921_SDR_CHAIN, &ch)) { perror("second antenna unavailable, using one"); nant = 1; }
 		setgain(); mt7921_sdr_start x{40, (__u32)(mhz - off)};
 		if (ioctl(fd, MT7921_SDR_START, &x)) { perror("START"); close(fd); return 1; }
 	}
-	auto go = [&](int m) {                        // retune and throw away old samples
-		mt7921_sdr_start x{40, (__u32)(m - off)}; ioctl(fd, MT7921_SDR_STOP);
-		while (read(fd, buf.data(), CHUNK) > 0) {}
-		setgain(); if (ioctl(fd, MT7921_SDR_START, &x)) { perror("START"); return false; }
-		d.narrow = false; s.reset(); return true;
+	int tuned = mhz; auto take = [&](size_t bytes) -> ssize_t {             // never waits longer than 2 s: now and then the card's program hangs, and a plain read() would wait for ever
+		if (sim) return air.take(buf.data(), tuned, g);
+		if (live) { pollfd p{fd, POLLIN, 0}; for (int k = 0; poll(&p, 1, 100) <= 0; k++) { if (quit || halt) { errno = EINTR; return -1; } if (k >= 20) { dead = true; errno = ETIMEDOUT; return -1; } } }
+		return read(fd, buf.data(), bytes);
 	};
-	auto scan = [&] {                             // low sensitivity first (transmitter close by), then high
-		const int NC = NSCAN; const int *CH = SCANCH; int back = mhz; double bp = 0, bo = 99; int bm = 0; scan_found = 0;
-		for (int pass = 0; pass < (fixed ? 1 : 2) && !bm && !quit && !halt; pass++) for (int k = 0; k < NC && !quit && !halt; k++) {
-			scan_pct = 100 * (pass * NC + k) / ((fixed ? 1 : 2) * NC); g = pass ? 0 : 5; if (!go(CH[k])) break;
-			st.mhz = CH[k]; d.narrow = true; double pw = 0, t1 = now() + .14; int np = 0, lk = 0;
-			while (now() < t1 && !quit && !halt) {
-				ssize_t n = read(fd, buf.data(), CHUNK); if (n <= 0) break;
-				d.run(buf.data(), n / 4, s.v, s.vw); s.feed(); pw += d.power; np++; lk = s.locked ? lk + 1 : 0;
-			}
-			if (np) scan_pow[k] = 10 * std::log10(pw / np + 1e-3) - (pass && !fixed ? 26 : 0);        // rough step between the two sensitivities
-			if (!np || lk < 3 || s.bad > 20) continue;
-			pw /= np; double o = std::fabs(s.blank + .75 * (s.blank - s.tip));      // mid-video should land on 0
-			if (pw > bp * 2 || (pw > bp / 2 && o < bo)) { bp = std::max(bp, pw); bo = o; bm = CH[k]; }
+	auto go = [&](int m) {                        // retune and throw away old samples
+		__u64 hz = __u64(m - off) * 1000000; tuned = m; setgain();
+		if (ioctl(fd, MT7921_SDR_TUNE, &hz)) {      // the MT7925's driver can't do it while the samples keep coming
+			mt7921_sdr_start x{40, (__u32)(m - off)}; if (ioctl(fd, MT7921_SDR_STOP) && ioctl(fd, MT7921_SDR_STOP)) { perror("STOP"); dead = true; return false; }
+			while (read(fd, buf.data(), CHUNK) > 0) {}
+			if (ioctl(fd, MT7921_SDR_START, &x)) { perror("START"); dead = true; return false; }
 		}
-		scan_found = bm; mhz = bm ? bm : back; want_mhz = mhz; st.mhz = mhz; g = 3; go(mhz); scan_pct = -1;
+		if (!sim) { double t = now() + .004; ssize_t n; do n = take(CHUNK); while (n > 0 && (now() < t || n == (ssize_t)CHUNK)); }
+		d.narrow = false; s.reset(); return !dead;
+	};
+	auto scan = [&] {                             // low sensitivity first (transmitter close by), then high, for those further away
+		const int NC = NSCAN, np2 = fixed ? 1 : 2; const int *CH = SCANCH; int back = mhz; std::vector<Heard> all; scan_found = 0; auto go_on = [&] { return !quit && !halt && !scan_stop && !dead; };
+		auto show = [&](std::vector<Heard> l) { std::lock_guard<std::mutex> g(onair.m); onair.list = std::move(l); onair.ver++; }; show({});
+		for (int pass = 0; pass < np2 && go_on(); pass++) { const auto near = tell_apart(all); for (int k = 0; k < NC && go_on(); k++) {
+			scan_pct = 100 * (pass * NC + k) / (np2 * NC); if (std::any_of(near.begin(), near.end(), [&](auto &q) { return std::abs(q.mhz - CH[k]) < 28; })) continue;
+			g = pass || fixed ? 0 : 5; if (!go(CH[k])) break;
+			st.mhz = CH[k]; d.narrow = true; double pw = 0, t1 = now() + .14; int np = 0, lk = 0; bool got = false;
+			while (now() < t1 && go_on()) {
+				ssize_t n = take(CHUNK); if (n <= 0) break;
+				d.run(buf.data(), n / 4, s.v, s.vw); s.feed(); if (!got) { pw += d.power; np++; } lk = s.locked ? lk + 1 : 0;
+				if (!got && lk >= 3 && now() > t1 - .02) { got = true; t1 += .09; }          // a picture: stay for a few more fields, so all of it is this one
+			}
+			if (np) scan_pow[k] = 10 * std::log10(pw / np + 1e-3) - (pass ? 26 : 0);                    // rough step between the two sensitivities
+			if (!np || lk < 3 || s.bad > 20 || scan_stop) continue;
+			Heard q; q.mhz = CH[k]; q.pw = pw / np * (pass ? std::pow(10, -2.6) : 1); q.o = std::fabs(s.blank + .75 * (s.blank - s.tip)); q.snr = st.snr;      // mid-video should land on 0
+			{ std::lock_guard<std::mutex> l(scr.m); q.px = std::make_shared<std::vector<uint32_t>>(scr.px.begin(), scr.px.begin() + W * scr.h); q.h = scr.h; }
+			printf("search: %d MHz, %.0f dB, power %.0f dB, %.1f MHz off centre\n", q.mhz, q.snr, 10 * std::log10(q.pw + 1e-3), q.o); all.push_back(q); auto l = tell_apart(all); std::sort(l.begin(), l.end(), [](auto &a, auto &b) { return a.mhz < b.mhz; }); show(l);
+		} }
+		auto l = tell_apart(all); for (auto &q : l) printf("on air: %d MHz, %.0f dB\n", q.mhz, q.snr); fflush(stdout);
+		if (scan_stop.exchange(false)) { mhz = want_mhz; } else { mhz = l.empty() ? back : l[0].mhz; scan_found = l.empty() ? 0 : mhz; want_mhz = mhz; }
+		show(l); st.mhz = mhz; g = 3; if (!dead) go(mhz); scan_pct = -1;
 	};
 	double tgain = now(), pk = 0, busy = 0, tl = now(), next = now(); int full = 0, npk = 0, lowp = 0;
-	while (!quit && !halt) {
+	while (!quit && !halt && !dead) {
 		if (live && want_mhz != mhz) {
 			mhz = want_mhz; g = 3; if (!go(mhz)) break;
 			st.mhz = mhz; s.reset(); pk = 0; tgain = now();
 		}
 		if (want_scan.exchange(false)) { if (live) scan(); else scan_pct = -1; pk = 0; npk = 0; tgain = now(); }
-		ssize_t n = read(fd, buf.data(), live ? CHUNK : CHUNK / 4);
+		ssize_t n = take(live ? CHUNK : CHUNK / 4);
 		if (n < 0 && errno == EINTR) continue;
-		if (n <= 0) { if (live) { fprintf(stderr, "sample stream ended\n"); break; } lseek(fd, 0, SEEK_SET); continue; }
+		if (n <= 0) { if (live) { fprintf(stderr, dead ? "no samples for 2 s\n" : "sample stream ended\n"); break; } lseek(fd, 0, SEEK_SET); continue; }
 		if (!live) { next += n / (160e6 * nant); double w = next - now(); if (w > 0) usleep(w * 1e6); }
 		full = n == (ssize_t)CHUNK ? full + 1 : 0;
-		if (full > 6) { st.skipped++; full = 0; while (read(fd, buf.data(), CHUNK) == (ssize_t)CHUNK) {} s.reset(); continue; }   // catch up
+		if (full > 6) { st.skipped++; full = 0; while (take(CHUNK) == (ssize_t)CHUNK) {} s.reset(); continue; }   // catch up
 		double a = now(); arrive = a; d.run(buf.data(), n / 4, s.v, s.vw); s.feed();
 		d.narrow = !autobw || !s.locked ? false : d.narrow ? st.snr < 30 : st.snr < 26; st.narrow = d.narrow; busy += now() - a;
 		pk += d.peak; npk++;
@@ -504,29 +626,39 @@ static int radio(const std::string &file) {
 		if (want_rec.exchange(false)) rec.toggle(scr.h);
 		if (t - tl > 1) { st.load = busy / (t - tl); busy = 0; tl = t; }
 	}
-	if (live) ioctl(fd, MT7921_SDR_STOP);
+	if (live && !dead) ioctl(fd, MT7921_SDR_STOP);
 	close(fd); return quit || halt ? 0 : 1;
 }
 
 static const char PAGE[] = R"(<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name=theme-color content="#151614"><title>Wi-Fi FPV</title><style>@font-face{font-family:B;src:url(/font);font-weight:600}
-html,body{margin:0;height:100%;background:#151614;color:#ece8dc;font:600 17px B,sans-serif;overflow:hidden}body{display:flex;flex-direction:column}
+<meta name=theme-color content="#0e0f11"><title>Wi-Fi FPV</title><style>@font-face{font-family:B;src:url(/font);font-weight:600}
+html,body{margin:0;height:100%;background:#000;color:#f5f6f7;font:600 17px B,sans-serif;overflow:hidden}body{display:flex;flex-direction:column}
 #v{flex:1;min-height:0;display:flex;justify-content:center;align-items:center;container-type:size}canvas{width:min(100cqw,133.33cqh);aspect-ratio:4/3}
-#b{display:flex;gap:8px;padding:10px max(12px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-bottom));align-items:center;flex-wrap:wrap;background:#e9e4d5;color:#24251f}
-select,button{font:inherit;min-height:44px;border:0;border-radius:5px;padding:0 14px;background:#24251f;color:#e9e4d5}select{background:#d13a22;color:#fff4ea}
-:focus-visible{outline:2px solid #d13a22;outline-offset:2px}#r.on{background:#d13a22;color:#fff4ea}#s{margin-left:auto}:fullscreen #b{display:none}</style>
-<div id=v><canvas id=k width=640 height=480 role=img aria-label="Live video"></canvas></div><div id=b><select id=c aria-label=Channel></select><button id=f>Full screen</button><button id=r>Record</button><span id=s></span></div>
+#b{display:flex;gap:8px;padding:10px max(12px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-bottom));align-items:center;flex-wrap:wrap;background:#0e0f11;color:#a6a8ad}
+select,button{font:inherit;min-height:44px;border:0;border-radius:22px;padding:0 18px;background:#242529;color:#f5f6f7}select{background:#f5f6f7;color:#111113}
+:focus-visible{outline:2px solid #fff;outline-offset:2px}#r.on{background:#c92a20;color:#fff}#s{margin-left:auto}#w{position:fixed;inset:0;display:none}:fullscreen #b{display:none}</style>
+<div id=v><canvas id=k width=640 height=480 role=img aria-label="Live video"></canvas></div><div id=b><select id=c aria-label=Channel></select><button id=f>Full screen</button><button id=r>Record</button><button id=d>Delay</button><span id=s></span></div><div id=w></div>
 <script>const B={A:[5865,5845,5825,5805,5785,5765,5745,5725],B:[5733,5752,5771,5790,5809,5828,5847,5866],E:[5705,5685,5665,5645,5885,5905,5925,5945],F:[5740,5760,5780,5800,5820,5840,5860,5880],R:[5658,5695,5732,5769,5806,5843,5880,5917]};
 const $=i=>document.getElementById(i),c=$('c'),s=$('s'),g=$('k').getContext('2d',{alpha:false,desynchronized:true});let drawn=0;
 for(const b in B){const o=document.createElement('optgroup');o.label='Band '+b;B[b].forEach((m,k)=>o.append(new Option(b+(k+1)+'  '+m+' MHz',m)));c.append(o)}
 c.onchange=()=>fetch('/tune?mhz='+c.value,{method:'POST'});$('r').onclick=()=>fetch('/rec',{method:'POST'});
 const full=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else{await document.documentElement.requestFullscreen({navigationUI:'hide'});await screen.orientation.lock('landscape')}}catch(e){}};$('f').onclick=full;$('v').ondblclick=full;
 const awake=async()=>{try{await navigator.wakeLock.request('screen')}catch(e){}};awake();document.onvisibilitychange=()=>{if(!document.hidden)awake()};
+// Delay meter: this screen flashes, the drone's camera watches it, and we look for the change in the picture that comes back
+let lat=null,note='',noteT=0;const m=document.createElement('canvas');m.width=4;m.height=12;const mg=m.getContext('2d',{willReadFrequently:true});
+const look=b=>{mg.drawImage(b,b.width/4,0,b.width/2,b.height,0,0,4,12);const p=mg.getImageData(0,0,4,12).data,y=[],t=performance.now();for(let r=0;r<12;r++){let a=0;for(let x=0;x<4;x++){const o=(r*4+x)*4;a+=(77*p[o]+150*p[o+1]+29*p[o+2])/1024}y.push(a)}if(lat)lat.s.push([t,y])};
+const result=(fl,s)=>{let best=null,bc=0;for(let r=0;r<12;r++){const d=[];let c=0,n=0;for(let f=1;f+1<fl.length;f++){const lv=t=>{const v=s.filter(q=>q[0]>t-100&&q[0]<=t).map(q=>q[1][r]);return v.length?v.reduce((a,b)=>a+b)/v.length:NaN},a=lv(fl[f]),b=lv(fl[f+1]);
+if(isNaN(a+b))continue;c+=Math.abs(b-a);n++;if(Math.abs(b-a)<12)continue;const h=s.find(q=>q[0]>fl[f]&&(q[1][r]-a)/(b-a)>.5);if(h)d.push(h[0]-fl[f])}if(n&&d.length>=5&&c/n>bc){bc=c/n;d.sort((a,b)=>a-b);best=[d[d.length>>1],d[Math.floor(d.length/10)],d.length]}}return best};
+$('d').onclick=()=>{if(lat)return;const L=lat={s:[],f:[]},t0=performance.now();let at=t0+1000,white=false;const w=$('w');w.style.background='#000';w.style.display='block';
+const tick=t=>{t=performance.now();if(t>t0+13000||L.stop){lat=null;w.style.display='none';const q=L.stop?null:result(L.f,L.s);note=L.stop?'':q?'Delay '+q[0].toFixed(0)+' ms, fastest '+q[1].toFixed(0)+' ms':'Couldn\u2019t measure. Hold the camera close to this screen.';noteT=t+15000;s.textContent=note;return}
+if(t>at){white=!white;w.style.background=white?'#fff':'#000';L.f.push(t);at=t+650+100*Math.random()}requestAnimationFrame(tick)};requestAnimationFrame(tick);w.onclick=()=>L.stop=true};
 function go(){const w=new WebSocket('ws://'+location.host+'/ws');w.binaryType='arraybuffer';
-w.onmessage=async e=>{const id=new DataView(e.data).getUint32(0);try{const b=await createImageBitmap(new Blob([new Uint8Array(e.data,4)],{type:'image/jpeg'}));if(id>drawn||drawn-id>1e6){g.drawImage(b,0,0,640,480);drawn=id}b.close()}catch(x){}if(w.readyState==1)w.send(new Uint8Array([1]))};
+let next=null,busy=false;const ack=()=>{if(w.readyState==1)w.send(new Uint8Array([1]))};
+w.onmessage=async e=>{if(next)ack();next=e.data;if(busy)return;busy=true;while(next){const d=next;next=null;const id=new DataView(d).getUint32(0);
+try{const b=await createImageBitmap(new Blob([new Uint8Array(d,4)],{type:'image/jpeg'}));if(id>drawn||drawn-id>1e6){g.drawImage(b,0,0,640,480);drawn=id;if(lat)look(b)}b.close()}catch(x){}ack()}busy=false};
 w.onclose=()=>{drawn=0;setTimeout(go,700)}}go();
 setInterval(async()=>{try{const r=await(await fetch('/status')).json();if(document.activeElement!==c&&c.value!=r.mhz){const o=[...c.options].filter(o=>o.value==r.mhz).pop();if(o)o.selected=true}$('r').className=r.rec?'on':'';$('r').textContent=r.rec?'Stop recording':'Record';
-s.textContent=r.lock?r.snr.toFixed(0)+' dB, '+r.remote_ms.toFixed(0)+' ms behind':'No signal'}catch(e){s.textContent='Not connected'}},1000)</script></html>)";
+if(performance.now()>noteT)s.textContent=r.lock?r.snr.toFixed(0)+' dB, '+r.remote_ms.toFixed(0)+' ms behind':'No signal'}catch(e){s.textContent='Not connected'}},1000)</script></html>)";
 
 static std::string sha1b64(const std::string &in) {     // only for the WebSocket handshake
 	uint32_t h[5] = {0x67452301, 0xEFCDAB89, 0x98BADCFE, 0x10325476, 0xC3D2E1F0}; std::string m = in + '\x80'; while (m.size() % 64 != 56) m += '\0';
@@ -558,15 +690,16 @@ static bool sendall(int c, const void *p, size_t n) {
 	while (n) { ssize_t k = send(c, b, n, MSG_NOSIGNAL); if (k <= 0) return false; b += k; n -= k; }
 	return true;
 }
-// The newest field goes out only once the viewer has drawn earlier ones (2 in flight at most): nothing queues in the network
+// Only the newest field is sent, and only so many are on their way at once. How many: more while answers come back as fast as
+// they can, fewer as soon as they start to queue up. When even two are too many for the network, the pictures get smaller
 static std::atomic<bool> lan_on{false};
 static bool gone(int c) {                        // a network viewer after sharing was turned off
 	sockaddr_in a{}; socklen_t n = sizeof a; return !lan_on && !getpeername(c, (sockaddr *)&a, &n) && (ntohl(a.sin_addr.s_addr) >> 24) != 127;
 }
 static void stream(int c) {
-	std::atomic<int> flight{0}; std::atomic<bool> dead{false}; std::mutex tm; std::deque<double> sent;
+	std::atomic<int> flight{0}; std::atomic<bool> dead{false}; std::mutex tm; std::deque<double> sent; std::atomic<int> room{3};
 	std::thread rd([&] {
-		uint8_t b[512]; size_t have = 0;
+		uint8_t b[512]; size_t have = 0; double win = 3, best = 1e4, late = 0, cutt = 0, upt = now(), win0 = 3; int got = 0; uint64_t made0 = cur_id;
 		while (!quit && !dead) {
 			pollfd p{c, POLLIN, 0}; if (poll(&p, 1, 300) <= 0) continue;
 			ssize_t n = recv(c, b + have, sizeof b - have, 0); if (n <= 0) break;
@@ -574,7 +707,16 @@ static void stream(int c) {
 			while (have - o >= 6) {                  // clients only send short masked frames
 				size_t len = b[o + 1] & 127; if (len > 125 || !(b[o + 1] & 128) || (b[o] & 15) == 8) { end = true; break; }
 				if (have - o < 6 + len) break;
-				if ((b[o] & 15) == 2) { std::lock_guard<std::mutex> l(tm); if (!sent.empty()) { remote_ms = remote_ms + .05 * ((now() - sent.front()) * 1e3 - remote_ms); sent.pop_front(); flight--; } }
+				if ((b[o] & 15) == 2) { std::lock_guard<std::mutex> l(tm); if (!sent.empty()) {
+					double t = now(), d = (t - sent.front()) * 1e3; bool full = flight >= room; remote_ms = remote_ms + .05 * (d - remote_ms); sent.pop_front(); flight--;
+					best = std::min(best + .02, d); late += .2 * (d - best - late);
+					if (late > 20 && t - cutt > .15) { cutt = t; win = std::max(2., win * .8); }
+					else if (late < 8 && full) win = std::min(10., win + .5 / win);
+					got++; if (t - upt > .5) {            // twice a second: does it get every field?
+						uint64_t made = cur_id; double part = made > made0 ? double(got) / (made - made0) : 1;
+						if (part < .9 && win <= win0 + .2) jpgq = std::max(30, jpgq - 8); else if (part > .96 && late < 12) jpgq = std::min(80, jpgq + 1);
+						upt = t; got = 0; made0 = made; win0 = win; }
+					room = (int)win; } }
 				o += 6 + len;
 			}
 			if (end) break;
@@ -585,7 +727,7 @@ static void stream(int c) {
 	uint64_t last = 0; viewers++; double tack = now();
 	while (!quit && !dead) {
 		std::shared_ptr<Frame> f;
-		{ std::unique_lock<std::mutex> l(fm); fc.wait_for(l, std::chrono::milliseconds(200), [&] { return quit || dead || (flight < 2 && cur && cur->id != last); }); if (flight < 2) { tack = now(); f = cur; } }
+		{ std::unique_lock<std::mutex> l(fm); fc.wait_for(l, std::chrono::milliseconds(200), [&] { return quit || dead || (flight < room && cur && cur->id != last); }); if (flight < room) { tack = now(); f = cur; } }
 		if (now() - tack > 10 || gone(c)) break;     // viewer went away
 		if (!f || f->id == last) continue;
 		last = f->id; size_t n = f->jpg.size() + 4; std::string m; m += '\x82'; int big = n > 65535; m += char(big ? 127 : 126); for (int k = big ? 7 : 1; k >= 0; k--) m += char(uint64_t(n) >> (8 * k));
@@ -611,7 +753,7 @@ static void client(int c) {
 	} else if (!r.rfind("POST /scan ", 0)) { scan_pct = 0; want_scan = true; reply("text/plain", "ok"); }
 	else if (!r.rfind("POST /rec ", 0)) { want_rec = true; reply("text/plain", "ok"); }
 	else if (!r.rfind("GET / ", 0)) reply("text/html; charset=utf-8", PAGE);
-	else if (!r.rfind("GET /font ", 0)) { std::ifstream f(exedir() + "/fonts/BarlowSemiCondensed-SemiBold.ttf", std::ios::binary); reply("font/ttf", std::string(std::istreambuf_iterator<char>(f), {})); }
+	else if (!r.rfind("GET /font ", 0)) { std::ifstream f(exedir() + "/fonts/Figtree-Bold.ttf", std::ios::binary); reply("font/ttf", std::string(std::istreambuf_iterator<char>(f), {})); }
 	else if (!r.rfind("GET /status", 0)) {
 		char b[600]; snprintf(b, sizeof b, "{\"mhz\":%d,\"lock\":%d,\"fps\":%.1f,\"peak\":%.2f,\"load\":%.2f,\"gain\":%d,\"lines\":%d,\"skipped\":%llu,\"snr\":%.1f,\"ant\":%.2f,\"colour\":%d,\"narrow\":%d,\"sw_ms\":%.2f,\"remote_ms\":%.1f,\"rec\":%d,\"scan\":%d,\"found\":%d,\"viewers\":%d}", (int)st.mhz, (int)st.lock, (double)st.fps, (double)st.peak, (double)st.load, (int)st.gain, (int)st.lines, (unsigned long long)st.skipped, (double)st.snr, nant == 2 ? (double)st.ant : 1., (int)st.col, (int)st.narrow, (double)swms, (double)remote_ms, (int)rec.on, (int)scan_pct, (int)scan_found, (int)viewers);
 		reply("application/json", b);
@@ -670,6 +812,7 @@ static void check_update() {
 	}).detach();
 }
 
+#include "spectate.h"
 #include "ui.h"
 
 static int selftest() {                               // a known 63 ms delay, fields every 16.7 ms, noise
@@ -678,7 +821,7 @@ static int selftest() {                               // a known 63 ms delay, fi
 		double t = n / 59.94 + k * .0025; int c = 0; for (double x : f) c += x < t - .063 + .0083;   // a sample sees the state 55..71 ms ago
 		s.push_back({t, k, (c & 1 ? 180.f : 40.f) + rand() % 11}); }
 	auto [ms, n] = latency(f, s); auto [m2, n2] = latency(f, std::vector<Sample>(s.size(), Sample{1, 0, 100}));
-	printf("delay meter: %.1f ms from %d samples (expected about 63); without flashes: %d\n", ms, n, n2); return !(ms > 55 && ms < 72 && n > 10 && n2 == 0);
+	printf("delay meter: %.1f ms from %d samples (expected about 63); without flashes: %d\n", ms, n, n2); int bad = motiontest(); return bad || !(ms > 55 && ms < 72 && n > 10 && n2 == 0);
 }
 
 int main(int ac, char **av) {
@@ -686,8 +829,8 @@ int main(int ac, char **av) {
 	for (int k = 1; k < ac; k++) {
 		std::string a = av[k]; bool more = k + 1 < ac;
 		if (a == "--file" && more) file = av[++k]; else if (a == "--mhz" && more) { want_mhz = atoi(av[++k]); mhz_given = true; } else if (a == "--helper" && more) helper = av[++k]; else if (a == "--start") autostart = true; else if (a == "--port" && more) port = atoi(av[++k]);
-		else if (a == "--lan") lan = true; else if (a == "--no-window") win = false; else if (a == "--ant" && more) nant = av[++k][0] == '1' ? 1 : 2; else if (a == "--strip" && more) DS = std::clamp(atoi(av[++k]), 1, 40); else if (a == "--off" && more) { off = std::clamp(atoi(av[++k]), -12, 12); fileoff = true; } else if (a == "--recdir" && more) recdir = av[++k]; else if (a == "--mono") colour = false; else if (a == "--no-denoise") denoise = false; else if (a == "--wide") autobw = false; else if (a == "--dump" && more) dump = av[++k]; else if (a == "--selftest") return selftest(); else if (a == "--deemph") deemph = true; else if (a == "--no-update-check") updates = false; else if (a == "--version") { puts(VERSION); return 0; }
-		else { fprintf(stderr, "wifi-fpv [--version] [--no-update-check] [--start] [--mhz 5917] [--file iq.bin] [--port 8090] [--ant 1|2] [--no-window [--lan]] [--mono] [--no-denoise] [--wide] [--deemph]\n"); return 2; }
+		else if (a == "--lan") lan = true; else if (a == "--no-window") win = false; else if (a == "--ant" && more) nant = av[++k][0] == '1' ? 1 : 2; else if (a == "--strip" && more) DS = std::clamp(atoi(av[++k]), 1, 40); else if (a == "--off" && more) { off = std::clamp(atoi(av[++k]), -12, 12); fileoff = true; } else if (a == "--recdir" && more) recdir = av[++k]; else if (a == "--mono") colour = false; else if (a == "--no-denoise") denoise = false; else if (a == "--spectate") want_nice = true; else if (a == "--echo" && more) { sscanf(av[++k], "%lf,%lf", &echo_ms, &echo_exp); file = "echo"; autostart = true; } else if (a == "--play" && more) { play = av[++k]; file = "play"; autostart = true; if (!strchr("/", play[0])) { char d[4096]; if (getcwd(d, sizeof d)) play = std::string(d) + "/" + play; } } else if (a == "--from" && more) play_from = atof(av[++k]); else if (a == "--split") split = true; else if (a == "--ai" && more) ai_size = av[++k]; else if (a == "--test-hz" && more) testhz = atof(av[++k]); else if (a == "--wide") autobw = false; else if (a == "--dump" && more) dump = av[++k]; else if (a == "--selftest") return selftest(); else if (a == "--deemph") deemph = true; else if (a == "--no-update-check") updates = false; else if (a == "--version") { puts(VERSION); return 0; }
+		else { fprintf(stderr, "wifi-fpv [--version] [--no-update-check] [--start] [--mhz 5917] [--file iq.bin] [--port 8090] [--ant 1|2] [--no-window [--lan]] [--mono] [--no-denoise] [--spectate] [--ai auto|lite|full|off] [--wide] [--deemph]\n"); return 2; }
 	}
 	if (want_mhz < 5170 || want_mhz > 5945) { fprintf(stderr, "5170-5945 MHz only\n"); return 2; }
 	signal(SIGPIPE, SIG_IGN); struct sigaction sa{}; sa.sa_handler = [](int) { quit = true; }; sigaction(SIGINT, &sa, nullptr); sigaction(SIGTERM, &sa, nullptr); sigaction(SIGHUP, &sa, nullptr);

@@ -63,30 +63,84 @@ becomes a normal feature. `wifi-fpv/install.sh --uninstall` removes it.
 
 ## Use
 
-Press **Start**, then **Find signal**, or pick your channel on the dial. While it receives, this computer's Wi-Fi and
-Bluetooth are off. Wi-Fi comes back when you press **Stop** or close the window, Bluetooth about half a minute later.
+Press **Find drones**. The app checks every channel and shows a picture from each drone it finds. Under each one are two
+buttons: **Low delay** for flying, **Spectate** for watching. You can choose one before the search is over, or pick a
+channel yourself.
+
+![The start screen with two drones found](docs/start.png)
+
+Then there is only the picture. Move the mouse and a bar appears at the bottom; it hides again by itself. The arrow at its left
+end goes back to the start screen. While the app receives, this computer's Wi-Fi and Bluetooth are off. Wi-Fi comes back when you press
+**Stop and give Wi-Fi back** on the start screen or close the window, Bluetooth about half a minute later.
 
 - **Phone** shows a QR code: scan it to watch on any phone in your home network. The computer needs a network cable for this.
-- **Record** saves video to `Videos/FPV`, as H.264 if your ffmpeg can write it.
-- **Signal** shows the last minute of signal quality, how often the picture was lost, and which antenna is doing the
-  work. Good for range tests. It also measures the delay with your own drone and screen.
+- **Record** (the red dot) saves video to `Videos/FPV`, as H.264 if your ffmpeg can write it.
+- **Signal** (the number in dB) shows the last minute of signal quality, how often the picture was lost, and which antenna is doing the
+  work. Good for range tests. It also measures the delay with your own drone and screen: **Measure** for what is on now,
+  **Compare settings** for six settings one after another, in about a minute. The window flashes black and white while it does.
 
 ![The Signal panel](docs/signal.png)
 
 | Key | | Key | |
 |---|---|---|---|
-| `F` | full screen | `T` | Signal panel |
+| `F` | full screen | `T` | Signal |
 | `←` `→` | channel | `P` | Phone |
-| `S` | find signal | `L` | measure the delay |
-| `R` | record | `C` | colour |
+| `S` | find drones | `L` | measure the delay |
+| `H` | back to the start screen | `O` | Picture |
+| `V` | Low delay / Spectate | `1` to `5` | the five looks |
+| `R` | record | `X` | compare with the picture as received |
 | `I` | save picture | `N` | noise reduction |
+| `B` `E` | vivid colour, sharp edges | `Y` `M` | no tearing, smooth motion |
+
+On the start screen, `Enter` starts the search or opens the first drone, and `1` to `8` open the others. Rest the mouse on a
+button to see what it does and its key. The start screen is light or dark like your desktop.
+
+### Low delay, Spectate and looks
+
+**Low delay** draws every line as soon as it arrives. **Spectate** shows whole pictures, with everything below turned on.
+Each keeps its own settings, so changing one leaves the other alone.
+
+**Picture** shows your own video in five looks, from as received to vivid or black and white: click the one you like. Under them are
+sliders for **Sharpness**, **Colour** and **Brightness**. **More** has the rest, and **Compare**, which shows the picture as
+received on the left half. Sharpness, AI, Smooth and Compare need whole pictures, so they are only in Spectate.
+
+![The Picture panel](docs/picture.png)
+
+| Setting | What it does | Delay |
+|---|---|---|
+| Whole pictures | shows a picture once it is complete, and uses both fields where nothing moves | about 10 ms |
+| No tearing | waits for the monitor, so a picture is never shown half and half | half a refresh: 3 ms at 165 Hz, 8 ms at 60 Hz |
+| Smooth | adds pictures in between, on a monitor faster than the video | about 11 ms |
+| Noise: AI | a small neural network removes the noise and hides dropouts | about 3 to 5 ms |
+| Sharpness | draws the picture larger, with sharp edges | under 2 ms |
+| Colour | stronger colour and contrast | none |
+
+The panel shows how much later Spectate is on your computer; that is an estimate. With a made-up signal on an RTX 4060 Ti and a 165 Hz
+monitor, Spectate measured 30 ms more than Low delay, and the same without Smooth 21 ms more. Spectate and the Colour and Brightness
+sliders need OpenGL. Recordings and the phone get the plain picture.
+
+The neural network runs on the graphics card and needs nothing else installed. It takes 1.6 ms per field on an RTX 4060 Ti; the
+app measures it when you first use it and leaves it off where it is too slow. It was trained on simulated radio signals, and it can
+blur or lose fine detail such as thin branches, so don't fly by it.
+
+It also repairs dropouts, the dashed black and white lines of a weak analog signal: where a line suddenly differs from the last
+picture and its neighbours don't, it is filled in from the last picture, moved along with the camera. Single lines mostly
+disappear; a dense bunch of them only fades. What is filled in is a sixtieth of a second old or older, not what the camera sees now:
+on a very weak signal a digit that changes on the screen can take up to 0.15 seconds to show.
+
+A second network then draws the clean picture one and a half times larger with sharp edges (`E` turns it off). It looks at every
+2x2 pixels and decides how much to use of each of 24 small filters: sharpen across an edge in one of eight directions, smooth
+along it, and so on. It also mixes in its own last picture where the two agree, so fine detail
+flickers less. It takes 1.9 ms per field on the same card; where that is too slow, an ordinary filter does the sharpening.
+Analog colour is about four times blurrier than brightness, so its edges are moved onto the sharp edges of the brightness.
 
 ## How good is it?
 
 Measured on one setup: a Ryzen 7 7700, its built-in MT7922, and a 65 mm whoop sending 10 mW.
 
-- **Delay, from the drone's camera to the screen: about 20 ms typical, 13 to 15 ms at best.** The app measured this itself, by flashing the
-  window and watching for the flash in the received picture. The app's own share is about 2 ms.
+- **Delay in Low delay, from the drone's camera to the screen: about 20 ms on one day, 36 to 39 ms on another.** The older version
+  measured 35 ms on that second day too, so the difference comes from the camera, light or monitor; which one isn't known yet.
+  The app measures this itself, by flashing the window and watching for the flash in the received picture. Its own share is 1 to 2 ms.
 - **Range:** a clean colour picture from the next room, at 29 to 30 dB. Maximum range hasn't been tested.
 - **CPU:** about 15% of this 8-core processor.
 
@@ -131,6 +185,9 @@ Receiving is all this app does. Your **transmitter** is another matter: rules di
 licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels such as R1, R2, R7 and R8.
 
 ## Something wrong, or it works on another card?
+
+If the card stops answering, or Wi-Fi finds no networks afterwards, shut the computer down and unplug it for about 30 seconds.
+A restart isn't enough, and neither is shutting down with the power still connected. It happens rarely, and why isn't known.
 
 [Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7925, or from Debian or Arch, are
 especially welcome, good or bad.

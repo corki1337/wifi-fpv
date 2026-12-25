@@ -17,7 +17,7 @@ fi
 if [ -e /dev/mt7921_sdr ]; then echo "Close the running receiver first."; exit 1; fi
 
 built=$sdr/build/mt76/mt7921; [ "${1:-}" != --mt7925 ] || built=$app/../.build/mt7925
-install -d -m 755 "$dst" "$dst/tools" "$dst/fonts" "$(dirname "$desk")" "$(dirname "$icon")"
+install -d -m 755 "$dst" "$dst/tools" "$dst/fonts" "$dst/ai" "$(dirname "$desk")" "$(dirname "$icon")"
 r=0; "$app/install-modules" "$built" --ask || r=$?
 case $r in 0) reboot= ;; 3) reboot=1 ;; *) exit "$r" ;; esac
 install -m 755 "$app/install-modules" "$app/rebuild" "$dst/"
@@ -25,6 +25,7 @@ install -m 755 "$app/helper" "$dst/helper"
 if [ "${1:-}" = --mt7925 ]; then install -m 755 "$app/mt7925-mode" "$dst/tools/"; else install -m 755 "$sdr/tools/sdr-up.sh" "$sdr/tools/sdr-down.sh" "$dst/tools/"; fi
 install -m 755 "$app/../wifi-fpv" "$dst/"
 install -m 644 "$app/../fonts/"* "$dst/fonts/"
+for f in "$app/../ai/"*.bin; do [ ! -e "$f" ] || install -m 644 "$f" "$dst/ai/"; done
 install -m 644 "$app/io.github.wifi-fpv.policy" "$pol"
 install -m 644 "$app/wifi-fpv.desktop" "$desk"
 install -m 644 "$app/wifi-fpv.svg" "$icon"

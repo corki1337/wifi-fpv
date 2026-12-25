@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """Make a synthetic analog FPV signal (NTSC or PAL in colour, FM, 40 MS/s), to try the app without a card or a drone.
 
-    tools/testsignal.py test.bin [--pal] [--snr 20]      then      ./wifi-fpv --file test.bin --ant 1 --start
+    tools/testsignal.py test.bin [--pal] [--snr 20] [--move]      then      ./wifi-fpv --file test.bin --ant 1 --start
 
 --snr is the signal to noise ratio in dB over the whole 40 MHz. The file is about 30 MB (0.2 s) and plays in a loop.
+--move swings the scene from side to side, up to 21 pixels from one field to the next.
 """
 import argparse
 import numpy as np
@@ -35,7 +36,7 @@ def scene():
     return np.clip(img, 0, 1)
 
 
-def composite(pal):
+def composite(pal, move=False):
     """Video in IRE. The length is one after which both a whole number of samples and of colour cycles have passed"""
     if pal:
         n, LINE, SC, lines, npulse, first, sync, burst_ire = 6400000, 64e-6, 4433618.75, 625, 5, (22, 335), -42.86, 21.43
@@ -60,14 +61,16 @@ def composite(pal):
     box = np.ones(14) / 14; U, V = (np.apply_along_axis(np.convolve, 1, c, box, 'same') for c in (U, V))
     rows = 576 if pal else 480; row = 2 * (ln - np.where(fld, first[1], first[0])) + fld; col = (tau - 10.2e-6) / 51.5e-6 * W
     on = pic & (row >= 0) & (row < rows) & (col >= 0) & (col < W - 1); r, c, a = row[on] * H // rows, col[on].astype(int), th[on]
+    if move:
+        c = np.clip(c + np.round(40 * np.sin(2 * np.pi * (k[on] // lines) / (n / FS / half / lines))).astype(int), 0, W - 1)
     v[on] = 100 * (Y[r, c] - U[r, c] * np.cos(a) + V[r, c] * np.sin(a) * (sw[on] if pal else 1))
     return v
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('out'); ap.add_argument('--pal', action='store_true'); ap.add_argument('--snr', type=float, default=25); a = ap.parse_args()
-    dev = (composite(a.pal) - 30) * 5e6 / 140                      # 5 MHz from sync to white
+    ap.add_argument('out'); ap.add_argument('--pal', action='store_true'); ap.add_argument('--snr', type=float, default=25); ap.add_argument('--move', action='store_true'); a = ap.parse_args()
+    dev = (composite(a.pal, a.move) - 30) * 5e6 / 140                      # 5 MHz from sync to white
     ph = np.cumsum(dev) * 2 * np.pi / FS; ph -= np.linspace(0, ph[-1] % (2 * np.pi), ph.size)   # no click at the loop
     rng = np.random.default_rng(1); s = 10 ** (-a.snr / 20) / np.sqrt(2)
     iq = [np.clip((g(ph) + s * rng.standard_normal(ph.size)) * 2400, -8191, 8191).astype(np.int32) & 0x3ffc for g in (np.cos, np.sin)]

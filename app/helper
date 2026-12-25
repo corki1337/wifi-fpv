@@ -85,7 +85,7 @@ trap 'exit' INT TERM HUP PIPE
 bt_save
 if [ $drv = mt7925e ]; then bash "$here/tools/mt7925-mode" up "$mods" >&2 9>&-; else bash "$here/tools/sdr-up.sh" "$mods" >&2 9>&-; fi
 rm -f /run/mt7922-bt-on	# that is bt_back's job; sdr-down.sh would keep Stop waiting for it
-[ -e /dev/mt7921_sdr ] || { echo "ERROR The card didn’t switch to receive mode. Restart the computer and try again."; exit 1; }
+[ -e /dev/mt7921_sdr ] || { echo "ERROR The card didn’t switch to receive mode. Shut the computer down, unplug it for 30 seconds and switch it on. A restart isn’t enough."; exit 1; }
 # The picture must keep up when the computer is busy: raise the app that started us (and only that)
 if [ "$(readlink "/proc/$PPID/exe")" = "$here/wifi-fpv" ]; then
 	for t in /proc/"$PPID"/task/*; do renice -n -10 -p "${t##*/}"; done >/dev/null 2>&1
