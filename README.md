@@ -138,9 +138,9 @@ Analog colour is about four times blurrier than brightness, so its edges are mov
 
 Measured on one setup: a Ryzen 7 7700, its built-in MT7922, and a 65 mm whoop sending 10 mW.
 
-- **Delay in Low delay, from the drone's camera to the screen: about 20 ms on one day, 36 to 39 ms on another.** The older version
-  measured 35 ms on that second day too, so the difference comes from the camera, light or monitor; which one isn't known yet.
-  The app measures this itself, by flashing the window and watching for the flash in the received picture. Its own share is 1 to 2 ms.
+- **Delay in Low delay, from the drone's camera to the screen: 22 ms typical, 15 ms at best, in a well-lit room.** In a dim room
+  it was 36 to 39 ms, and turning on the light brought it back, so give the camera enough light. The app measures this itself, by
+  flashing the window and watching for the flash in the received picture. Its own share is about 1 ms.
 - **Range:** a clean colour picture from the next room, at 29 to 30 dB. Maximum range hasn't been tested.
 - **CPU:** about 15% of this 8-core processor.
 
