@@ -42,10 +42,11 @@ takes a few minutes. It asks for your password when it needs it.
 | Ubuntu 22.04 | 6.8 | **Works**, used with a real drone |
 | Ubuntu 24.04, Linux Mint 22 | 7.0 | **Works**: [reported on Mint 22.3](https://github.com/corki1337/wifi-fpv/issues/1) with an MT7921 |
 | Fedora | 7.3, 7.4 | **Works**: [reported on Fedora 45](https://github.com/corki1337/wifi-fpv/issues/2), kernel 7.3, with an MT7921 |
-| Debian 13, Arch | 6.12, 6.18, 7.3, 7.4 | Driver and app build; **nobody has received a picture yet** |
+| Arch | 7.2 | **Works**: [reported on kernel 7.2.11](https://github.com/corki1337/wifi-fpv/issues/3) with an MT7922 |
+| Debian 13 | 6.12 | Driver and app build; **nobody has received a picture yet** |
 
 Only the standard kernels work: on Arch `linux` and `linux-lts`, not `zen` or `hardened`. Image-based systems such as
-Silverblue and Bazzite don't. If you try one of the untested ones, [tell us how it went](https://github.com/corki1337/wifi-fpv/issues/new/choose).
+Silverblue and Bazzite don't. If you try Debian, or another kernel, [tell us how it went](https://github.com/corki1337/wifi-fpv/issues/new/choose).
 
 ### MT7925 (experimental)
 
@@ -189,7 +190,7 @@ licence-free use is 5725 to 5875 MHz at up to 25 mW, which leaves out channels s
 If the card stops answering, or Wi-Fi finds no networks afterwards, shut the computer down and unplug it for about 30 seconds.
 A restart isn't enough, and neither is shutting down with the power still connected. It happens rarely, and why isn't known.
 
-[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7925, or from Debian or Arch, are
+[Open an issue](https://github.com/corki1337/wifi-fpv/issues/new/choose) and paste what `tools/report.sh` prints. Reports from an MT7925, or from Debian, are
 especially welcome, good or bad.
 
 ## Credits
